@@ -12,7 +12,7 @@ RUN --mount=type=cache,target=/go/pkg/mod/ \
 # ✅ mp4decrypt 下载放在独立阶段，curl/unzip 不进入运行镜像：
 #   - amd64/x86_64: 使用 Bento4 官方二进制
 #   - arm64 及其他架构: 留空，运行镜像里回退到内置 Go 版 fallback
-FROM --platform=$BUILDPLATFORM alpine:3.20 AS bento4
+FROM --platform=$BUILDPLATFORM alpine:3.25 AS bento4
 ARG TARGETARCH
 ARG BENTO4_VERSION=1-6-0-641
 # SHA-256 of Bento4-SDK-${BENTO4_VERSION}.x86_64-unknown-linux.zip. Change it

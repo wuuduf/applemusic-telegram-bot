@@ -17,6 +17,7 @@ All notable changes to this project will be documented in this file.
 - Optional bearer-token auth for the metrics/health HTTP endpoints via `telegram-metrics-auth-token`, with a startup warning when a non-loopback bind has no token.
 
 ### Security & stability
+- The Dockerfile's Bento4 download stage moves from Alpine 3.20, which no longer receives updates, to Alpine 3.25. Only that build stage changes (it fetches and checks the Bento4 zip); the runtime image and its contents are the same.
 - The bot's Docker image runs as a regular `app` user (UID/GID from the `APP_UID` / `APP_GID` build args, default 1000) instead of root, and the build checks the Bento4 SDK download against a pinned SHA-256. Setups upgraded from the root image need a one-time `chown` of their `downloads` and `bot-runtime` folders (see the README).
 - The Compose files pin `aiogram/telegram-bot-api` to `10.5` instead of `latest`, so a new upstream release can't change a running setup unexpectedly.
 - The Docker workflow logs in to ghcr.io with the built-in `GITHUB_TOKEN` instead of the `GHCR_TOKEN` personal access token, which had expired and blocked every image push. The `GHCR_TOKEN` secret is no longer used.

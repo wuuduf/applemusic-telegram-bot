@@ -145,9 +145,6 @@ func (app *miniApp) create(request *http.Request, owner int64) (any, error) {
 	if existing, err := app.existing(owner, key, digest); err != nil || existing != nil {
 		return existing, err
 	}
-	if !app.allowed[source.Storefront+":"+source.ID] {
-		return nil, miniError{403, "这张专辑未开放私聊交付。", 0}
-	}
 	album, err := app.album(request.Context(), source.Storefront, source.ID)
 	if err != nil {
 		return nil, err
@@ -346,7 +343,7 @@ func (app *miniApp) restoreTasks() error {
 		if err != nil {
 			return err
 		}
-		if task.Status == "queued" && app.permitted(entry.owner) && app.allowed[task.Source.Storefront+":"+task.Source.ID] {
+		if task.Status == "queued" && app.permitted(entry.owner) {
 			if app.bot.tryQueueDownloadRequest(app.taskRequest(entry.owner, task), recoveryQueueSize) {
 				continue
 			}
@@ -387,7 +384,7 @@ func (app *miniApp) execute(parent context.Context, owner int64, id string) erro
 			panic(failure)
 		}
 	}()
-	if app.permitted(owner) && app.allowed[task.Source.Storefront+":"+task.Source.ID] {
+	if app.permitted(owner) {
 		err = app.process(ctx, owner, &task)
 	}
 	app.mu.Lock()

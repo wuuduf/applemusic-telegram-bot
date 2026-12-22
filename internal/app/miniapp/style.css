@@ -83,7 +83,6 @@ img:not([src]) { background: repeating-radial-gradient(circle, var(--paper) 0 5%
 #results-title, .metadata, .song-name, .warning, .hint { overflow-wrap: anywhere }
 #count, .box, .order, .duration { flex-shrink: 0 }
 .official { color: var(--accent); font-size: 13px; font-weight: 550; display: inline-block; padding-block: 6px; text-underline-offset: 3px }
-.restricted { padding: 16px var(--pad); font-size: 13px; border-top: 1px solid var(--line); color: var(--muted) }
 .tracks label:not(:has(input)) { cursor: default }
 .song-name { padding-block: 8px; min-width: 0 }
 .song-name small { display: block }

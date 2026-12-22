@@ -2,7 +2,7 @@
 
 审查日期为 2026 年 12 月 11 日。基线为 [wuuduf/applemusic-telegram-bot 的 main 分支，提交 4a2af71](https://github.com/wuuduf/applemusic-telegram-bot/tree/4a2af7164fac1de1f6afa89ca1e1171b3e62eaca)。文内行号均指这个版本。
 
-**已保留 Bot 的原有入口，并实现私聊 Mini App「声屿」。** 已有链接的用户仍可以直接发给 Bot。想比较专辑版本、挑选几首歌或重试失败项时，可以在私聊发送 `/start` 打开声屿。该入口默认关闭，需配置 SQLite 和独立 HTTPS 域名。启用后可以浏览、收藏和跳转至 Apple Music，只有管理员明确列出的专辑才可从 Mini App 发起私聊交付。
+**已保留 Bot 的原有入口，并实现私聊 Mini App「声屿」。** 已有链接的用户仍可以直接发给 Bot。想比较专辑版本、挑选几首歌或重试失败项时，可以在私聊发送 `/start` 打开声屿。该入口默认关闭，需配置 SQLite 和独立 HTTPS 域名。启用后可以浏览、收藏、跳转至 Apple Music，也可以把任意专辑发送到自己的私聊。
 
 [启用与回滚](MINIAPP-DEPLOY.zh-CN.md) · [设计与接口](MINIAPP-DESIGN.zh-CN.md) · [桌面预览](miniapp-previews/desktop.png) · [手机选曲](miniapp-previews/mobile.png) · [任务页](miniapp-previews/tasks.png) · [离线原型](miniapp-prototype/index.html)
 

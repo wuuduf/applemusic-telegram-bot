@@ -12,7 +12,7 @@
 
 [启用与回滚](docs/MINIAPP-DEPLOY.zh-CN.md) · [页面与接口](docs/MINIAPP-DESIGN.zh-CN.md) · [项目审查](docs/PROJECT-REVIEW.zh-CN.md) · [桌面截图](docs/miniapp-previews/desktop.png) · [手机截图](docs/miniapp-previews/mobile.png) · [离线原型](docs/miniapp-prototype/index.html)
 
-Mini App 默认关闭，启用需要 SQLite 和独立 HTTPS 域名。获准用户可浏览目录、收藏专辑、订阅艺人新发行，在[任务页](docs/miniapp-previews/history.png)按来源查看 Mini App 任务和本人 Bot 私聊记录。新发行提醒仅发送 Apple Music 链接。管理员可在「我的」查看[近七天看板](docs/miniapp-previews/dashboard.png)，并通过 `telegram-miniapp-allowed-albums` 指定 Mini App 允许在私聊发送的专辑。
+Mini App 默认关闭，启用需要 SQLite 和独立 HTTPS 域名。获准用户可浏览目录、收藏专辑、订阅艺人新发行，在[任务页](docs/miniapp-previews/history.png)按来源查看 Mini App 任务和本人 Bot 私聊记录。新发行提醒仅发送 Apple Music 链接。管理员可在「我的」查看[近七天看板](docs/miniapp-previews/dashboard.png)。能使用 Bot 的用户也可以从 Mini App 把任意专辑发送到自己的私聊。
 
 **升级前请先停机，备份整个运行目录和配置。** 使用 SQLite 的 Bot 启动时会把数据库升到版本 4，新增独立的猜歌积分表。回滚旧程序需要恢复升级前的数据库。Compose 用户还需将 Telegram API 凭据迁移到环境变量。
 

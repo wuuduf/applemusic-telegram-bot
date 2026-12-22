@@ -97,7 +97,6 @@ telegram-storage-backend: "sqlite" # Cache, state, history and quota use SQLite 
 telegram-db-file: ""              # SQLite database path. Empty -> telegram.db next to telegram-cache-file. Keep it on a local disk (not NFS/SMB).
 telegram-miniapp-url: ""          # Empty disables the Mini App. Use a dedicated HTTPS origin, e.g. https://music.example.org
 telegram-miniapp-listen: "127.0.0.1:8090" # Behind an HTTPS reverse proxy. In Docker use 0.0.0.0:8090.
-telegram-miniapp-allowed-albums: [] # Empty disables Mini App delivery only. List authorized releases as "us:123456789".
 telegram-guess-enabled: true
 telegram-guess-private-whitelist-enabled: true # Empty lists deny play. Bot admins can manage access with /guess access.
 telegram-guess-private-user-ids: []             # Positive Telegram user IDs for private games only.

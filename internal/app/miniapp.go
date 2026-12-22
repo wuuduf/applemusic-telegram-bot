@@ -34,7 +34,6 @@ type miniApp struct {
 	db         *sql.DB
 	publicURL  string
 	server     *http.Server
-	allowed    map[string]bool
 	apiLimiter *userRateLimiter
 	album      func(context.Context, string, string) (miniAlbum, error)
 	artist     func(context.Context, string, string) (miniCard, error)
@@ -46,11 +45,8 @@ type miniApp struct {
 }
 
 func newMiniApp(bot *TelegramBot, publicURL string) *miniApp {
-	app := &miniApp{bot: bot, db: bot.store.db, publicURL: publicURL, allowed: make(map[string]bool),
+	app := &miniApp{bot: bot, db: bot.store.db, publicURL: publicURL,
 		apiLimiter: newUserRateLimiter(true, 1, 24, 0), running: make(map[string]context.CancelFunc)}
-	for _, entry := range Config.TelegramMiniAppAlbums {
-		app.allowed[strings.ToLower(strings.TrimSpace(entry))] = true
-	}
 	app.album = app.fetchAlbum
 	app.artist = app.fetchArtist
 	app.releases = app.fetchReleases

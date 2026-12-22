@@ -281,7 +281,7 @@ func TestSimultaneousRequestsDownloadOnce(t *testing.T) {
 				bot.deliveries.mu.Unlock()
 			}
 			close(finish)
-			if !<-results || !<-results {
+			if first, second := <-results, <-results; !first || !second {
 				t.Fatal("a chat got nothing")
 			}
 			if sent := env.telegram.sentFiles(method); downloads.Load() != 1 || len(sent) != 2 || sent[0] == "file_id" || sent[1] != "file_id" {

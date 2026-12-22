@@ -6,8 +6,10 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -113,5 +115,49 @@ func TestFileWriterReportsInOrderProgress(t *testing.T) {
 	}
 	if len(progress) != 3 || progress[2] != 3 {
 		t.Fatalf("unexpected progress reports: %v", progress)
+	}
+}
+
+func TestSongDownloadStartsOverAfterAnInterruption(t *testing.T) {
+	previous := songRetryDelay
+	songRetryDelay = time.Millisecond
+	t.Cleanup(func() { songRetryDelay = previous })
+	content := bytes.Repeat([]byte("audio"), 2000)
+	for _, scenario := range []struct {
+		name         string
+		failures     int32
+		status       int // 0 breaks the connection off mid-body
+		wantRequests int32
+		wantErr      bool
+	}{
+		{"interrupted once", 1, 0, 2, false},
+		{"always interrupted", 99, 0, songDownloadAttempts, true},
+		{"server error once", 1, http.StatusServiceUnavailable, 2, false},
+		{"not found", 99, http.StatusNotFound, 1, true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if requests.Add(1) > scenario.failures {
+					_, _ = w.Write(content)
+					return
+				}
+				if scenario.status != 0 {
+					w.WriteHeader(scenario.status)
+					return
+				}
+				w.Header().Set("Content-Length", strconv.Itoa(len(content)))
+				_, _ = w.Write(content[:len(content)/2])
+				panic(http.ErrAbortHandler)
+			}))
+			defer server.Close()
+			buffer, err := extsongWithContext(context.Background(), server.URL, func(string, int64, int64) {})
+			if (err != nil) != scenario.wantErr || requests.Load() != scenario.wantRequests {
+				t.Fatalf("requests=%d err=%v, want %d requests, error=%t", requests.Load(), err, scenario.wantRequests, scenario.wantErr)
+			}
+			if err == nil && !bytes.Equal(buffer.Bytes(), content) {
+				t.Fatalf("got %d bytes, want the %d bytes of one complete download", buffer.Len(), len(content))
+			}
+		})
 	}
 }

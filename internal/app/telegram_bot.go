@@ -127,6 +127,7 @@ func newTelegramBot(token, appleToken string, appleTokenAuto bool) *TelegramBot 
 		userLimiter:             newUserRateLimiter(telegramRateLimitEnabled(), Config.TelegramRateLimitPerUserIntervalSec, Config.TelegramRateLimitPerUserBurst, Config.TelegramRateLimitPerUserDailyQuota),
 		shutdownCtx:             shutdownCtx,
 		shutdownCancel:          shutdownCancel,
+		apiReady:                make(chan struct{}),
 	}
 	configureExternalCommandRetries()
 	historyFile := resolveTelegramHistoryFile(cacheFile, stateFile)

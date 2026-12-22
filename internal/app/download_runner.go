@@ -13,24 +13,49 @@ import (
 	"github.com/wuuduf/applemusic-telegram-bot/utils/task"
 )
 
-func (b *TelegramBot) trySendCachedTrack(chatID int64, replyToID int, trackID string, settings ChatDownloadSettings) bool {
+const cachedSendAttempts = 3
+
+// cachedSendHandlerWait limits a cached send made by an update handler, which
+// holds up the later messages of its chat. The request is queued after that.
+var cachedSendHandlerWait = 15 * time.Second
+
+func (b *TelegramBot) cachedSendHandlerContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(b.operationContext(), cachedSendHandlerWait)
+}
+
+// sendCached sends a file by its cached file_id and reports whether it
+// arrived. Rate limits and network failures are retried until ctx ends and
+// leave the cache alone; forget is only called when Telegram no longer knows
+// the file.
+func (b *TelegramBot) sendCached(ctx context.Context, label string, send func() error, forget func()) bool {
+	err := b.sendWithRetry(ctx, nil, label, cachedSendAttempts, send)
+	if err == nil {
+		return true
+	}
+	if apiErr, ok := asTelegramAPIError(err); ok && apiErr.invalidFileID() {
+		forget()
+	}
+	return false
+}
+
+func (b *TelegramBot) trySendCachedTrack(ctx context.Context, chatID int64, replyToID int, trackID string, settings ChatDownloadSettings) bool {
 	normalized := normalizeChatSettings(settings)
 	// 仅复用“歌词+封面均内嵌”的缓存音频，避免和关闭内嵌的设置混淆。
 	if !normalized.EmbedLyrics || !normalized.EmbedCover {
 		return false
 	}
-	entry, ok := b.getCachedAudio(trackID, b.maxFileBytes, normalized.Format)
+	entry, ok := b.getCachedAudio(trackID, b.maxFileBytes, normalized.Format, normalized.AACType)
 	if !ok {
 		return false
 	}
-	if err := b.sendAudioByFileID(chatID, entry, replyToID, trackID); err != nil {
-		b.deleteCachedAudio(trackID, entry.Format, entry.Compressed)
-		return false
-	}
-	return true
+	return b.sendCached(ctx, "Cached audio send", func() error {
+		return b.sendAudioByFileID(ctx, chatID, entry, replyToID, trackID)
+	}, func() {
+		b.deleteCachedAudio(trackID, entry)
+	})
 }
 
-func (b *TelegramBot) trySendCachedBundleZip(chatID int64, mediaType string, mediaID string, replyToID int, settings ChatDownloadSettings) bool {
+func (b *TelegramBot) trySendCachedBundleZip(ctx context.Context, chatID int64, mediaType string, mediaID string, replyToID int, settings ChatDownloadSettings) bool {
 	if mediaID == "" || mediaType == "" {
 		return false
 	}
@@ -39,30 +64,34 @@ func (b *TelegramBot) trySendCachedBundleZip(chatID int64, mediaType string, med
 	if !ok {
 		return false
 	}
-	if err := b.sendDocumentByFileID(chatID, entry, replyToID); err != nil {
+	return b.sendCached(ctx, "Cached ZIP send", func() error {
+		return b.sendDocumentByFileID(ctx, chatID, entry, replyToID)
+	}, func() {
 		b.deleteCachedDocument(key)
-		return false
-	}
-	return true
+	})
 }
 
-func (b *TelegramBot) trySendCachedMusicVideo(chatID int64, replyToID int, mvID string, settings ChatDownloadSettings, variantKey string) bool {
+func (b *TelegramBot) trySendCachedMusicVideo(ctx context.Context, chatID int64, replyToID int, mvID string, settings ChatDownloadSettings, variantKey string) bool {
 	if mvID == "" {
 		return false
 	}
 	videoKey := b.mvCacheKey(mvID, settings, variantKey, "video")
 	if entry, ok := b.getCachedVideo(videoKey); ok {
-		if err := b.sendVideoByFileID(chatID, entry, replyToID); err == nil {
+		if b.sendCached(ctx, "Cached video send", func() error {
+			return b.sendVideoByFileID(ctx, chatID, entry, replyToID)
+		}, func() {
+			b.deleteCachedVideo(videoKey)
+		}) {
 			return true
 		}
-		b.deleteCachedVideo(videoKey)
 	}
 	documentKey := b.mvCacheKey(mvID, settings, variantKey, "document")
 	if entry, ok := b.getCachedDocument(documentKey); ok {
-		if err := b.sendDocumentByFileID(chatID, entry, replyToID); err == nil {
-			return true
-		}
-		b.deleteCachedDocument(documentKey)
+		return b.sendCached(ctx, "Cached video document send", func() error {
+			return b.sendDocumentByFileID(ctx, chatID, entry, replyToID)
+		}, func() {
+			b.deleteCachedDocument(documentKey)
+		})
 	}
 	return false
 }
@@ -194,9 +223,9 @@ func (b *TelegramBot) sendArtistSongsProgressUpdate(chatID int64, replyToID int,
 	_ = b.sendMessageWithReply(chatID, fmt.Sprintf("%d/%d", completed, total), nil, replyToID)
 }
 
-func (b *TelegramBot) runCollectionOneByOneSequentialWithContext(ctx context.Context, chatID int64, replyToID int, forceRefresh bool, settings ChatDownloadSettings, mediaType string, mediaID string, storefront string, status *DownloadStatus, statusLabelPrefix string, progress func(phase string, done, total int64)) (bool, bool, error) {
+func (b *TelegramBot) runCollectionOneByOneSequentialWithContext(ctx context.Context, chatID int64, replyToID int, forceRefresh bool, settings ChatDownloadSettings, mediaType string, mediaID string, storefront string, status *DownloadStatus, statusLabelPrefix string, progress func(phase string, done, total int64)) (handled bool, delivery collectionDelivery, err error) {
 	if !shouldUseTelegramCollectionSequentialOneByOne(false, transferModeOneByOne, mediaType) {
-		return false, false, nil
+		return false, delivery, nil
 	}
 	if storefront == "" {
 		storefront = Config.Storefront
@@ -221,24 +250,28 @@ func (b *TelegramBot) runCollectionOneByOneSequentialWithContext(ctx context.Con
 		return err
 	}()
 	if resolveErr != nil {
-		return true, false, resolveErr
+		return true, delivery, resolveErr
 	}
 	if stationStream {
 		// Stream station should keep legacy behavior.
-		return false, false, nil
+		return false, delivery, nil
 	}
 	if len(tracks) == 0 {
-		return true, false, errNoFilesDownloaded
+		return true, delivery, errNoFilesDownloaded
 	}
 
-	sentAny := false
 	downloadedAny := false
 	sentExtraPaths := make(map[string]struct{})
 	totalTracks := len(tracks)
+	delivery.Missing = totalTracks
+	markTrackSent := func() {
+		delivery.Sent++
+		delivery.Missing--
+	}
 
 	for idx := range tracks {
 		if err := session.downloadContext().Err(); err != nil {
-			return true, sentAny, err
+			return true, delivery, err
 		}
 		track := &tracks[idx]
 		trackLabel := fmt.Sprintf("Track %d/%d", idx+1, totalTracks)
@@ -251,8 +284,8 @@ func (b *TelegramBot) runCollectionOneByOneSequentialWithContext(ctx context.Con
 		}
 
 		trackID := strings.TrimSpace(track.ID)
-		if !forceRefresh && trackID != "" && b.trySendCachedTrack(chatID, replyToID, trackID, settings) {
-			sentAny = true
+		if !forceRefresh && trackID != "" && b.trySendCachedTrack(session.downloadContext(), chatID, replyToID, trackID, settings) {
+			markTrackSent()
 			if status != nil && reportTrackProgress {
 				status.Update(trackLabel+" (cached)", int64(idx+1), int64(totalTracks))
 			}
@@ -260,6 +293,7 @@ func (b *TelegramBot) runCollectionOneByOneSequentialWithContext(ctx context.Con
 			continue
 		}
 
+		skippedVideos := session.SkippedVideos
 		// The download core is limited to avoid heavy external tool contention.
 		downloadErr := func() error {
 			releaseCore, err := b.acquireDownloadCore(session.downloadContext(), mediaTypeSong, trackID)
@@ -282,10 +316,13 @@ func (b *TelegramBot) runCollectionOneByOneSequentialWithContext(ctx context.Con
 			return session.downloadContext().Err()
 		}()
 		if downloadErr != nil {
-			return true, sentAny, downloadErr
+			return true, delivery, downloadErr
 		}
 
 		downloadedPaths := append([]string{}, session.LastDownloadedPaths...)
+		if session.SkippedVideos > skippedVideos {
+			delivery.Missing--
+		}
 		if len(downloadedPaths) == 0 {
 			if status != nil && reportTrackProgress {
 				status.Update(trackLabel+" (no output)", int64(idx+1), int64(totalTracks))
@@ -294,6 +331,9 @@ func (b *TelegramBot) runCollectionOneByOneSequentialWithContext(ctx context.Con
 			continue
 		}
 		downloadedAny = true
+		if forceRefresh {
+			b.purgeSongDocuments(trackID)
+		}
 
 		uploadPaths := downloadedPaths
 		if mediaType == mediaTypeAlbum || mediaType == mediaTypeArtistSongs {
@@ -346,12 +386,14 @@ func (b *TelegramBot) runCollectionOneByOneSequentialWithContext(ctx context.Con
 			}
 			if pathIdx < filteredPrimaryCount {
 				sentPrimary = true
-				sentAny = true
 			} else {
 				sentExtraPaths[path] = struct{}{}
 			}
 		}
 		unpinTrackPaths()
+		if sentPrimary {
+			markTrackSent()
+		}
 		if status != nil && reportTrackProgress {
 			status.Update(trackLabel, int64(idx+1), int64(totalTracks))
 		}
@@ -362,10 +404,10 @@ func (b *TelegramBot) runCollectionOneByOneSequentialWithContext(ctx context.Con
 		// Refresh should only drop stale Telegram file_id caches after fresh output exists.
 		b.purgeTargetCaches(&AppleURLTarget{MediaType: mediaType, ID: mediaID})
 	}
-	if !sentAny && !downloadedAny {
-		return true, false, errNoFilesDownloaded
+	if !delivery.sentAny() && !downloadedAny {
+		return true, delivery, errNoFilesDownloaded
 	}
-	return true, sentAny, nil
+	return true, delivery, nil
 }
 
 func (b *TelegramBot) runDownload(chatID int64, fn func(session *DownloadSession) error, single bool, forceRefresh bool, replyToID int, settings ChatDownloadSettings, transferMode string, mediaType string, mediaID string, storefront string) {
@@ -384,6 +426,7 @@ func (b *TelegramBot) runDownloadWithContextResult(ctx context.Context, chatID i
 	startedAt := time.Now()
 	taskResult := "unknown"
 	success := false
+	partial := false // something was sent, but tracks are missing
 	logInfof("telegram task start chat=%d media=%s:%s storefront=%s transfer=%s single=%t refresh=%t", chatID, mediaType, mediaID, storefront, transferMode, single, forceRefresh)
 	defer func() {
 		if rec := recover(); rec != nil {
@@ -405,6 +448,7 @@ func (b *TelegramBot) runDownloadWithContextResult(ctx context.Context, chatID i
 				MediaID:    mediaID,
 				Result:     taskResult,
 				Success:    success,
+				Partial:    partial,
 				DurationMS: elapsed.Milliseconds(),
 				At:         time.Now(),
 			})
@@ -449,11 +493,12 @@ func (b *TelegramBot) runDownloadWithContextResult(ctx context.Context, chatID i
 			status.UpdateSync(fmt.Sprintf("Failed: %s", b.sanitizeTelegramErr(lpErr)), 0, 0)
 			return false
 		}
-		if result.Failed > 0 {
-			_ = b.sendMessageWithReply(chatID, fmt.Sprintf("All LPs finished: success=%d/%d, failed=%d.", result.Succeeded, result.Total, result.Failed), nil, replyToID)
+		if summary := result.summary("All LPs"); summary != "" {
+			_ = b.sendMessageWithReply(chatID, summary, nil, replyToID)
 		}
 		if result.SentAny {
-			taskResult = "success(lp)"
+			taskResult = result.taskResult("lp")
+			partial = result.partial()
 			completed = true
 			status.finishSuccess()
 			success = true
@@ -480,11 +525,12 @@ func (b *TelegramBot) runDownloadWithContextResult(ctx context.Context, chatID i
 			status.UpdateSync(fmt.Sprintf("Failed: %s", b.sanitizeTelegramErr(curatorErr)), 0, 0)
 			return false
 		}
-		if result.Failed > 0 {
-			_ = b.sendMessageWithReply(chatID, fmt.Sprintf("Curator albums finished: success=%d/%d, failed=%d.", result.Succeeded, result.Total, result.Failed), nil, replyToID)
+		if summary := result.summary("Curator albums"); summary != "" {
+			_ = b.sendMessageWithReply(chatID, summary, nil, replyToID)
 		}
 		if result.SentAny {
-			taskResult = "success(curator)"
+			taskResult = result.taskResult("curator")
+			partial = result.partial()
 			completed = true
 			status.finishSuccess()
 			success = true
@@ -495,7 +541,7 @@ func (b *TelegramBot) runDownloadWithContextResult(ctx context.Context, chatID i
 		return success
 	}
 	if shouldUseTelegramCollectionSequentialOneByOne(single, transferMode, mediaType) {
-		handled, sentAny, seqErr := b.runCollectionOneByOneSequentialWithContext(ctx, chatID, replyToID, forceRefresh, settings, mediaType, mediaID, storefront, status, "", progress)
+		handled, delivery, seqErr := b.runCollectionOneByOneSequentialWithContext(ctx, chatID, replyToID, forceRefresh, settings, mediaType, mediaID, storefront, status, "", progress)
 		if handled {
 			if seqErr != nil {
 				if isContextCancellationError(seqErr) {
@@ -512,10 +558,12 @@ func (b *TelegramBot) runDownloadWithContextResult(ctx context.Context, chatID i
 				status.UpdateSync(fmt.Sprintf("Failed: %s", b.sanitizeTelegramErr(seqErr)), 0, 0)
 				return false
 			}
-			if sentAny {
-				taskResult = "success(seq)"
+			if delivery.sentAny() {
+				taskResult = delivery.taskResult("seq")
+				partial = delivery.incomplete()
 				completed = true
 				status.finishSuccess()
+				b.notifyIncompleteCollection(chatID, replyToID, delivery)
 				success = true
 			} else {
 				taskResult = "no-upload-success(seq)"
@@ -531,6 +579,7 @@ func (b *TelegramBot) runDownloadWithContextResult(ctx context.Context, chatID i
 
 	paths := []string{}
 	primaryCount := 0
+	missing := 0
 	var session *DownloadSession
 	coreErr := func() error {
 		// The download core is limited to avoid heavy external tool contention.
@@ -552,13 +601,14 @@ func (b *TelegramBot) runDownloadWithContextResult(ctx context.Context, chatID i
 
 		paths = append([]string{}, session.LastDownloadedPaths...)
 		primaryCount = len(paths)
+		missing = session.missingTracks()
 		if len(paths) == 0 {
 			return errNoFilesDownloaded
 		}
 		if mediaType == mediaTypeSong || mediaType == mediaTypeAlbum || mediaType == mediaTypeArtistSongs {
 			paths = b.augmentDownloadedPaths(paths, settings)
 		}
-		logInfof("telegram task ready chat=%d media=%s:%s primary=%d total=%d transfer=%s", chatID, mediaType, mediaID, primaryCount, len(paths), transferMode)
+		logInfof("telegram task ready chat=%d media=%s:%s primary=%d missing=%d total=%d transfer=%s", chatID, mediaType, mediaID, primaryCount, missing, len(paths), transferMode)
 		return nil
 	}()
 	if coreErr != nil {
@@ -579,6 +629,7 @@ func (b *TelegramBot) runDownloadWithContextResult(ctx context.Context, chatID i
 	if forceRefresh && mediaType != "" && mediaID != "" {
 		// Refresh should only drop stale Telegram file_id caches after fresh output exists.
 		b.purgeTargetCaches(&AppleURLTarget{MediaType: mediaType, ID: mediaID})
+		b.purgeSongDocuments(session.downloadedTrackIDs()...)
 	}
 	if b.cleanupTracker != nil {
 		b.cleanupTracker.RecordPaths(paths)
@@ -599,7 +650,8 @@ func (b *TelegramBot) runDownloadWithContextResult(ctx context.Context, chatID i
 		}
 		defer os.Remove(zipPath)
 		cacheKey := ""
-		if mediaID != "" && mediaType != "" {
+		if mediaID != "" && mediaType != "" && missing == 0 {
+			// A ZIP with missing tracks must not be served to later requests.
 			cacheKey = b.bundleZipCacheKey(mediaType, mediaID, settings)
 		}
 		if err := b.sendDocumentFileWithContext(ctx, chatID, zipPath, displayName, replyToID, status, cacheKey); err != nil {
@@ -619,18 +671,27 @@ func (b *TelegramBot) runDownloadWithContextResult(ctx context.Context, chatID i
 				return false
 			}
 		} else {
-			taskResult = "success(zip)"
+			delivery := collectionDelivery{Sent: primaryCount, Missing: missing}
+			taskResult = delivery.taskResult("zip")
+			partial = delivery.incomplete()
 			success = true
 			completed = true
 			status.finishSuccess()
+			b.notifyIncompleteCollection(chatID, replyToID, delivery)
 			return true
 		}
 	}
-	sentAny := b.sendPreparedDownloadPaths(session, chatID, replyToID, status, settings, paths, primaryCount)
-	if sentAny {
+	sent := b.sendPreparedDownloadPaths(session, chatID, replyToID, status, settings, paths, primaryCount)
+	delivery := collectionDelivery{Sent: sent, Missing: missing + primaryCount - sent}
+	if delivery.sentAny() {
 		taskResult = "success"
+		if delivery.incomplete() {
+			taskResult = delivery.taskResult("files")
+			partial = true
+		}
 		completed = true
 		status.finishSuccess()
+		b.notifyIncompleteCollection(chatID, replyToID, delivery)
 		success = true
 	} else if taskResult == "unknown" {
 		taskResult = "no-upload-success"

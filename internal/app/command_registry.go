@@ -243,6 +243,9 @@ func buildTelegramMenuCommands(lang string) []telegramMenuCommand {
 // /help. It is opt-in because it replaces whatever was configured in
 // BotFather.
 func (b *TelegramBot) syncTelegramCommandMenu(ctx context.Context) {
+	if b.waitTelegramReady(ctx) != nil {
+		return
+	}
 	for _, locale := range []struct{ lang, code string }{
 		{telegramLanguageZh, ""},
 		{telegramLanguageEn, "en"},

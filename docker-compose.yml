@@ -58,6 +58,13 @@ services:
       TELEGRAM_VERBOSITY: "2"
     volumes:
       - "./data/telegram-bot-api:/var/lib/telegram-bot-api"
+    # 端口可连接后才算就绪，bot-2 会等它；start_period 内的失败不计，启动慢（数据多、磁盘慢）也不会放弃
+    healthcheck:
+      test: [ "CMD", "nc", "-z", "127.0.0.1", "8081" ]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10m
 
   # ========== 本项目 Bot ==========
   bot-2:
@@ -71,8 +78,12 @@ services:
     container_name: applemusic-telegram-bot-2
     restart: unless-stopped
     depends_on:
-      - wrapper-2
-      - telegram-bot-api-2
+      wrapper-2:
+        condition: service_started
+      telegram-bot-api-2:
+        condition: service_healthy
+    # 停止时留出时间取消任务、保存队列（Docker 默认 10 秒后强制结束）
+    stop_grace_period: 60s
     command: [ "--bot" ]
     environment:
       TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN:-}"

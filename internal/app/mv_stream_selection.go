@@ -118,7 +118,9 @@ func (b *TelegramBot) enqueueMusicVideoDownloadWithOption(chatID int64, replyToI
 	variantKey := strings.TrimSpace(option.Key)
 	variantURL := strings.TrimSpace(option.PlaylistURL)
 	variantTag := strings.TrimSpace(option.Label)
-	if !forceRefresh && b.trySendCachedMusicVideo(chatID, replyToID, mvID, settings, variantKey) {
+	sendCtx, cancelSend := b.cachedSendHandlerContext()
+	defer cancelSend()
+	if !forceRefresh && b.trySendCachedMusicVideo(sendCtx, chatID, replyToID, mvID, settings, variantKey) {
 		return
 	}
 	inflightKey := makeMusicVideoInflightKey(chatID, mvID, storefront, settings, variantKey)

@@ -10,10 +10,11 @@ const telegramArchiveCaptionPrefix = "#amdlcache"
 type archiveAudioMeta struct {
 	TrackID    string
 	Format     string
+	AACType    string
 	Storefront string
 }
 
-func appendArchiveAudioCaption(caption string, trackID string, format string, storefront string) string {
+func appendArchiveAudioCaption(caption string, trackID string, format string, aacType string, storefront string) string {
 	trackID = strings.TrimSpace(trackID)
 	if trackID == "" {
 		return strings.TrimSpace(caption)
@@ -27,6 +28,9 @@ func appendArchiveAudioCaption(caption string, trackID string, format string, st
 		telegramArchiveCaptionPrefix,
 		"tid=" + trackID,
 		"fmt=" + format,
+	}
+	if aacType = normalizeTelegramAACType(aacType); aacType != "" && format == telegramFormatAac {
+		parts = append(parts, "aac="+aacType)
 	}
 	if storefront != "" {
 		parts = append(parts, "sf="+storefront)
@@ -60,6 +64,8 @@ func parseArchiveAudioCaption(caption string) (archiveAudioMeta, bool) {
 				meta.TrackID = value
 			case "fmt":
 				meta.Format = normalizeTelegramFormat(value)
+			case "aac":
+				meta.AACType = normalizeTelegramAACType(value)
 			case "sf":
 				meta.Storefront = normalizeSongCommentStorefront(value)
 			}
@@ -102,6 +108,7 @@ func (b *TelegramBot) maybeIngestArchiveMessage(msg *Message) bool {
 		FileID:     fileID,
 		FileSize:   msg.Audio.FileSize,
 		Format:     meta.Format,
+		AACType:    meta.AACType,
 		Storefront: meta.Storefront,
 		CreatedAt:  time.Now(),
 	})

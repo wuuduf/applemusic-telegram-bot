@@ -83,7 +83,7 @@ You usually don't need `authorization-token`: the program fetches a temporary to
 Common optional settings:
 
 - `storefront`: default search storefront, such as `us` / `jp`
-- `telegram-allowed-chat-ids`: chats allowed to use the bot
+- `telegram-allowed-chat-ids`: chats allowed to use the bot (empty = everyone)
 - `telegram-admin-user-ids`: admin user IDs
 - `telegram-forward-chat-id`: archive group chat ID
 - `telegram-proxy-url` / `telegram-no-proxy`: network policy for the Telegram API
@@ -257,6 +257,7 @@ https://music.apple.com/us/curator/100-best-albums/1702073195
 - `/sub artist <artist-url|artist-id>`: subscribe to an artist's new albums
 - `/sub list [enabled|paused]`: list subscriptions
 - `/sub pause|resume|del <subscription_id>`: pause, resume or delete a subscription
+  - Every album released since the last check is delivered, on its release date. A failed delivery is retried after 1, 2, 4, 8 and 16 hours. Albums released while a subscription is paused are skipped.
 - `/subtemp [list|pending|ready|refreshed|artist <keywords>|album <keywords>]`: view temporary release records
 - `/subrefresh <temporary_release_id>`: run the final refresh for one temporary release
 - `/subrefreshall`: refresh every temporary release that is due

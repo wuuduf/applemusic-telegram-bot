@@ -28,8 +28,10 @@ func (b *TelegramBot) startDownloadWorker() {
 					b.queueMu.Lock()
 					// Requests start in the order they were dequeued: a worker
 					// only proceeds when a slot is free and every earlier
-					// ticket has started or been skipped.
-					for (b.activeWorkers >= b.workerLimit || ticket != b.queueNextTicket) && !b.isRequestCanceled(req.requestID) && !b.isShuttingDown() {
+					// ticket has started or been skipped. None starts before
+					// the Bot API has answered: without it a task can neither
+					// report progress nor deliver anything.
+					for (b.activeWorkers >= b.workerLimit || ticket != b.queueNextTicket || !b.telegramReady()) && !b.isRequestCanceled(req.requestID) && !b.isShuttingDown() {
 						b.queueCond.Wait()
 					}
 					reqCtx, reqCancel := context.WithCancel(b.operationContext())

@@ -34,6 +34,7 @@ type telegramPersistedRequest struct {
 	MVVariantTag string               `json:"mv_variant_tag,omitempty"`
 	Storefront   string               `json:"storefront"`
 	InflightKey  string               `json:"inflight_key"`
+	ReleaseID    string               `json:"release_id,omitempty"`
 	State        string               `json:"state"`
 	// Attempts counts how many times the request started running. A request
 	// that keeps taking the process down is dropped on recovery instead of
@@ -187,6 +188,7 @@ func (b *TelegramBot) trackQueuedRequest(req *downloadRequest) {
 		MVVariantTag: strings.TrimSpace(req.mvVariantTag),
 		Storefront:   req.storefront,
 		InflightKey:  req.inflightKey,
+		ReleaseID:    req.releaseID,
 		State:        "queued",
 		UpdatedAt:    time.Now(),
 	}
@@ -242,9 +244,14 @@ func (b *TelegramBot) finishRequest(requestID string, keepForRecovery bool) {
 	b.requestStateMu.Lock()
 	delete(b.runningRequestCtx, requestID)
 	delete(b.canceledRequestIDs, requestID)
-	_, existed := b.activeRequests[requestID]
+	record, existed := b.activeRequests[requestID]
 	if !keepForRecovery {
 		delete(b.activeRequests, requestID)
+	} else if existed && b.apiLost.Load() && record.Attempts > 0 {
+		// The runtime went down with the Bot API connection, which says
+		// nothing about the task itself.
+		record.Attempts--
+		b.activeRequests[requestID] = record
 	}
 	b.requestStateMu.Unlock()
 	if existed && !keepForRecovery {
@@ -667,16 +674,15 @@ func (b *TelegramBot) applyRuntimeState(state *telegramPersistedState) {
 
 	recovered := 0
 	dropped := 0
+	abandoned := []telegramPersistedRequest{}
 	for _, request := range state.Requests {
 		if strings.TrimSpace(request.State) == "running" && request.Attempts >= maxRecoveredRequestAttempts {
 			dropped++
 			b.releaseInflightDownload(request.InflightKey)
 			b.untrackRequest(request.RequestID)
 			logErrorf("telegram runtime recovery: dropping request %s (%s:%s) after %d interrupted attempts", request.RequestID, request.MediaType, request.MediaID, request.Attempts)
-			if chatID, replyToID := request.ChatID, request.ReplyToID; chatID != 0 {
-				b.launchBackgroundTask("telegram recovery notice", func(context.Context) {
-					_ = b.sendMessageWithReply(chatID, "任务多次在运行中被中断，已停止自动重试，请稍后手动重新发起。", nil, replyToID)
-				})
+			if request.ChatID != 0 {
+				abandoned = append(abandoned, request)
 			}
 			continue
 		}
@@ -694,6 +700,17 @@ func (b *TelegramBot) applyRuntimeState(state *telegramPersistedState) {
 			b.releaseInflightDownload(request.InflightKey)
 			b.untrackRequest(request.RequestID)
 		}
+	}
+	b.requeueLostReleaseDeliveries()
+	if len(abandoned) > 0 {
+		b.launchBackgroundTask("telegram recovery notice", func(ctx context.Context) {
+			if b.waitTelegramReady(ctx) != nil {
+				return
+			}
+			for _, request := range abandoned {
+				_ = b.sendMessageWithReply(request.ChatID, "任务多次在运行中被中断，已停止自动重试，请稍后手动重新发起。", nil, request.ReplyToID)
+			}
+		})
 	}
 	if recovered > 0 || dropped > 0 || recoveredAutoDelete > 0 {
 		logInfof("telegram runtime recovery: queued=%d dropped=%d auto_delete=%d", recovered, dropped, recoveredAutoDelete)
@@ -752,6 +769,7 @@ func (b *TelegramBot) buildRecoveredDownloadRequest(request telegramPersistedReq
 		storefront:   storefront,
 		inflightKey:  strings.TrimSpace(request.InflightKey),
 		requestID:    strings.TrimSpace(request.RequestID),
+		releaseID:    strings.TrimSpace(request.ReleaseID),
 	}
 	if req.requestID == "" {
 		req.requestID = b.nextRequestID()

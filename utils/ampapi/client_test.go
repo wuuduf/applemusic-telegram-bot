@@ -3,6 +3,8 @@ package ampapi
 import (
 	"context"
 	"fmt"
+	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -286,5 +288,52 @@ func TestGetTokenWithContextSharesInflightFetch(t *testing.T) {
 	}
 	if got := atomic.LoadInt32(&fetchCount); got != 1 {
 		t.Fatalf("expected exactly 1 homepage fetch under inflight join, got %d", got)
+	}
+}
+
+func TestInterruptedResponsesAreRetried(t *testing.T) {
+	for _, failure := range []string{"reset", "truncated", "invalid"} {
+		t.Run(failure, func(t *testing.T) {
+			resetAMPAPITestState(t)
+			retrySleep = func(context.Context, time.Duration) error { return nil }
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if requests.Add(1) > 1 {
+					_, _ = w.Write([]byte(`{"b":2}`))
+					return
+				}
+				switch failure {
+				case "invalid":
+					_, _ = w.Write([]byte(`{"a":1`))
+					return
+				case "truncated":
+					w.Header().Set("Content-Length", "100")
+					_, _ = w.Write([]byte(`{"a":1,`))
+				}
+				connection, _, _ := w.(http.Hijacker).Hijack()
+				_ = connection.Close()
+			}))
+			defer server.Close()
+			var out map[string]any
+			err := doJSONWithRetry(context.Background(), "token", &out, func(string) (*http.Request, error) {
+				// POST, because net/http itself repeats a GET on some resets.
+				return http.NewRequest(http.MethodPost, server.URL, nil)
+			})
+			if err != nil || requests.Load() != 2 || len(out) != 1 || out["b"] == nil {
+				t.Fatalf("requests=%d out=%v err=%v", requests.Load(), out, err)
+			}
+		})
+	}
+}
+
+func TestRejectedCertificateIsNotRetried(t *testing.T) {
+	resetAMPAPITestState(t)
+	server := httptest.NewUnstartedServer(http.NotFoundHandler())
+	server.Config.ErrorLog = log.New(io.Discard, "", 0)
+	server.StartTLS()
+	defer server.Close()
+	_, err := http.Get(server.URL)
+	if err == nil || shouldRetryError(context.Background(), err) {
+		t.Fatalf("err = %v, want a certificate error that is not retried", err)
 	}
 }

@@ -213,7 +213,7 @@ func (b *TelegramBot) formatHistoryText(chatID int64, args []string) string {
 	for i := 0; i < limit; i++ {
 		e := entries[i]
 		mark := "·"
-		if e.Success {
+		if e.status == "succeeded" {
 			mark = "✓"
 		} else if e.status == "failed" {
 			mark = "✗"
@@ -232,7 +232,7 @@ func (b *TelegramBot) formatHistoryText(chatID int64, args []string) string {
 		}
 		age := formatTelegramRequestAge(e.At)
 		result := e.status
-		if e.Success {
+		if e.status == "succeeded" {
 			result = "success"
 		}
 		if e.DurationMS > 0 {
@@ -286,6 +286,9 @@ func (b *TelegramBot) cancelChatRequest(chatID int64, requestID string) (string,
 		b.queueMu.Lock()
 		b.queueCond.Broadcast()
 		b.queueMu.Unlock()
+	}
+	if record.ReleaseID != "" && !record.ForceRefresh {
+		b.updateReleaseDelivery(record.ReleaseID, record.ChatID, func(*telegramReleaseDelivery) bool { return false })
 	}
 	b.requestStateSave()
 	return state, true

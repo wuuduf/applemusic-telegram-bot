@@ -1,20 +1,104 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"time"
 )
 
-func (b *TelegramBot) loop() {
-	if err := b.deleteWebhookOnStart(); err != nil {
+// telegramReady reports whether the Bot API has answered since the runtime
+// started.
+func (b *TelegramBot) telegramReady() bool {
+	if b.apiReady == nil {
+		return true
+	}
+	select {
+	case <-b.apiReady:
+		return true
+	default:
+		return false
+	}
+}
+
+func (b *TelegramBot) waitTelegramReady(ctx context.Context) error {
+	if b.apiReady == nil {
+		return nil
+	}
+	select {
+	case <-b.apiReady:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// markTelegramReady lets the queued tasks start.
+func (b *TelegramBot) markTelegramReady() {
+	if b.apiReady == nil {
+		return
+	}
+	b.apiReadyOnce.Do(func() {
+		close(b.apiReady)
+		b.queueMu.Lock()
+		if b.queueCond != nil {
+			b.queueCond.Broadcast()
+		}
+		b.queueMu.Unlock()
+	})
+}
+
+// pollingStale reports that no getUpdates call has succeeded for so long that
+// the bot cannot be receiving messages.
+func (b *TelegramBot) pollingStale(now time.Time) bool {
+	last := b.lastPollAt.Load()
+	if last == 0 {
+		return false
+	}
+	pollTimeout := defaultTelegramPollTimeout
+	if b.pollClient != nil {
+		pollTimeout = max(pollTimeout, b.pollClient.Timeout)
+	}
+	// Two long polls may end in a timeout.
+	return now.Sub(time.Unix(0, last)) > 2*pollTimeout+30*time.Second
+}
+
+// clearWebhookOnStart removes the webhook and, if configured, the updates that
+// piled up while the bot was offline. Polling must not start before that drop
+// has worked, so it is retried; otherwise one failed attempt is enough, since
+// polling reports a leftover webhook itself. It reports whether to poll.
+func (b *TelegramBot) clearWebhookOnStart() bool {
+	for attempt := 1; ; attempt++ {
+		err := b.deleteWebhookOnStart()
+		if err == nil {
+			b.markTelegramReady()
+			return true
+		}
 		if b.isShuttingDown() {
-			return
+			return false
 		}
-		logErrorf("startup deleteWebhook failed: %v", err)
-		if dropPendingUpdatesOnStart() {
-			return
+		logErrorf("startup deleteWebhook failed (attempt %d): %v", attempt, err)
+		if !dropPendingUpdatesOnStart() {
+			return true
 		}
+		if attempt >= b.getUpdatesRestartThreshold() {
+			b.apiLost.Store(true)
+			return false
+		}
+		wait := b.getUpdatesErrorSleep()
+		if retryAfter, ok := parseTelegramRetryAfter(err); ok {
+			wait = retryAfter
+		}
+		if sleepWithContext(b.shutdownContext(), wait) != nil {
+			return false
+		}
+	}
+}
+
+func (b *TelegramBot) loop() {
+	b.lastPollAt.Store(time.Now().UnixNano())
+	if !b.clearWebhookOnStart() {
+		return
 	}
 	offset := 0
 	lastConflictHint := time.Time{}
@@ -38,6 +122,7 @@ func (b *TelegramBot) loop() {
 			logErrorf("getUpdates error (consecutive=%d): %v", consecutiveErrors, err)
 			if threshold := b.getUpdatesRestartThreshold(); threshold > 0 && consecutiveErrors >= threshold {
 				logErrorf("getUpdates hit %d consecutive errors; restarting bot runtime", consecutiveErrors)
+				b.apiLost.Store(true)
 				return
 			}
 			backoff, reason := b.getUpdatesBackoff(err)
@@ -58,6 +143,8 @@ func (b *TelegramBot) loop() {
 			continue
 		}
 		consecutiveErrors = 0
+		b.lastPollAt.Store(time.Now().UnixNano())
+		b.markTelegramReady()
 		next, accepted := dispatcher.submitPolled(updates, offset)
 		if !accepted {
 			return

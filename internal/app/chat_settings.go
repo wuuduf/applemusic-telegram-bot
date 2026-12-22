@@ -28,6 +28,14 @@ func normalizeTelegramAACType(value string) string {
 	}
 }
 
+// configuredAACType is the AAC type of chats that did not choose one.
+func configuredAACType() string {
+	if aacType := normalizeTelegramAACType(Config.AacType); aacType != "" {
+		return aacType
+	}
+	return defaultTelegramAACType
+}
+
 func normalizeTelegramMVAudioType(value string) string {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "atmos", "ac3", "aac":
@@ -64,10 +72,7 @@ func normalizeChatSettings(settings ChatDownloadSettings) ChatDownloadSettings {
 	}
 	aacType := normalizeTelegramAACType(settings.AACType)
 	if aacType == "" {
-		aacType = normalizeTelegramAACType(Config.AacType)
-	}
-	if aacType == "" {
-		aacType = defaultTelegramAACType
+		aacType = configuredAACType()
 	}
 	mvAudioType := normalizeTelegramMVAudioType(settings.MVAudioType)
 	if mvAudioType == "" {

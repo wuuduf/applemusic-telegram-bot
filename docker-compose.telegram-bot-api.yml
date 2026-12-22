@@ -5,7 +5,9 @@ services:
     container_name: telegram-bot-api
     restart: unless-stopped
     ports:
-      - "${TELEGRAM_BOT_API_PORT:-8081}:8081"
+      # Only this machine can connect by default. Set TELEGRAM_BOT_API_BIND to
+      # another address if the bot runs elsewhere; the API has no TLS.
+      - "${TELEGRAM_BOT_API_BIND:-127.0.0.1}:${TELEGRAM_BOT_API_PORT:-8081}:8081"
     environment:
       TELEGRAM_API_ID: "${TELEGRAM_API_ID}"
       TELEGRAM_API_HASH: "${TELEGRAM_API_HASH}"
@@ -14,3 +16,9 @@ services:
       TELEGRAM_VERBOSITY: "${TELEGRAM_VERBOSITY:-2}"
     volumes:
       - ./data/telegram-bot-api:/var/lib/telegram-bot-api
+    healthcheck:
+      test: [ "CMD", "nc", "-z", "127.0.0.1", "8081" ]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10m

@@ -66,7 +66,7 @@ func TestRunnerTimeoutKillsProcess(t *testing.T) {
 	}
 }
 
-func countAttemptsWithTimeout(t *testing.T, stdin io.Reader) int {
+func countAttemptsWithTimeout(t *testing.T, stdin io.Reader, long bool) int {
 	t.Helper()
 	countFile := filepath.Join(t.TempDir(), "attempts")
 	runner := New(5 * time.Second)
@@ -79,6 +79,7 @@ func countAttemptsWithTimeout(t *testing.T, stdin io.Reader) int {
 		},
 		Timeout: 300 * time.Millisecond,
 		Stdin:   stdin,
+		Long:    long,
 	})
 	if !IsTimeout(err) {
 		t.Fatalf("expected timeout error, got: %v", err)
@@ -92,16 +93,43 @@ func countAttemptsWithTimeout(t *testing.T, stdin io.Reader) int {
 
 func TestRunnerRetriesTimeout(t *testing.T) {
 	t.Parallel()
-	if got := countAttemptsWithTimeout(t, nil); got != 3 {
+	if got := countAttemptsWithTimeout(t, nil, false); got != 3 {
 		t.Fatalf("expected 3 attempts (1 + 2 retries), got %d", got)
 	}
 }
 
 func TestRunnerDoesNotRetryWithStdin(t *testing.T) {
 	t.Parallel()
-	if got := countAttemptsWithTimeout(t, strings.NewReader("payload")); got != 1 {
+	if got := countAttemptsWithTimeout(t, strings.NewReader("payload"), false); got != 1 {
 		t.Fatalf("expected a single attempt when stdin is set, got %d", got)
 	}
+}
+
+func TestRunnerDoesNotRepeatLongCommandsAfterATimeout(t *testing.T) {
+	t.Parallel()
+	if got := countAttemptsWithTimeout(t, nil, true); got != 1 {
+		t.Fatalf("expected a single attempt of a long command, got %d", got)
+	}
+}
+
+func TestLongCommandsGetMoreTime(t *testing.T) {
+	t.Setenv("AMDL_CMD_TIMEOUT", "")
+	t.Setenv("AMDL_CMD_TIMEOUT_SEC", "")
+	runner := New(0)
+	check := func(opts RunOptions, want time.Duration) {
+		t.Helper()
+		if got := runner.timeoutFor(opts); got != want {
+			t.Errorf("timeout for %+v = %s, want %s", opts, got, want)
+		}
+	}
+	check(RunOptions{}, defaultCommandTimeout)
+	check(RunOptions{Long: true}, longCommandTimeout)
+	check(RunOptions{Long: true, Timeout: time.Minute}, time.Minute)
+
+	t.Setenv("AMDL_CMD_TIMEOUT", "5m")
+	runner = New(DefaultTimeout())
+	check(RunOptions{}, 5*time.Minute)
+	check(RunOptions{Long: true}, 5*time.Minute)
 }
 
 func TestRunnerDoesNotRetryMissingBinary(t *testing.T) {

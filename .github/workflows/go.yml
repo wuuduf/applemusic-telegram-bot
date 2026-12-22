@@ -36,6 +36,9 @@ jobs:
     - name: Race test
       run: |
         go test -race -count=1 ./...
+    - name: wrapper-manager CLI smoke test
+      run: |
+        make wmcli-test
     - name: golangci-lint
       uses: golangci/golangci-lint-action@v9
       with:

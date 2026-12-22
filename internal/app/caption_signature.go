@@ -49,6 +49,9 @@ func (b *TelegramBot) configureCaptionSignature() {
 		setCaptionSignature(configured)
 	default:
 		b.launchBackgroundTask("telegram caption signature", func(ctx context.Context) {
+			if b.waitTelegramReady(ctx) != nil {
+				return
+			}
 			username, err := b.fetchBotUsername(ctx)
 			if err != nil {
 				msg := fmt.Sprintf("telegram getMe failed, captions stay unsigned: %s", b.sanitizeTelegramErr(err))

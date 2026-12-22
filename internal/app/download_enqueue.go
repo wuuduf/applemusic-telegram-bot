@@ -185,10 +185,12 @@ func (b *TelegramBot) enqueueSongDownload(chatID int64, songID string, storefron
 	}
 	settings := b.getChatSettings(chatID)
 	transferMode = normalizeTransferModeForMedia(transferMode, mediaTypeSong, true)
-	if !forceRefresh && transferMode == transferModeZip && b.trySendCachedBundleZip(chatID, mediaTypeSong, songID, replyToID, settings) {
+	sendCtx, cancelSend := b.cachedSendHandlerContext()
+	defer cancelSend()
+	if !forceRefresh && transferMode == transferModeZip && b.trySendCachedBundleZip(sendCtx, chatID, mediaTypeSong, songID, replyToID, settings) {
 		return
 	}
-	if !forceRefresh && transferMode == transferModeOneByOne && b.trySendCachedTrack(chatID, replyToID, songID, settings) {
+	if !forceRefresh && transferMode == transferModeOneByOne && b.trySendCachedTrack(sendCtx, chatID, replyToID, songID, settings) {
 		b.sendCachedSongAutoExtras(chatID, replyToID, songID, storefront, settings)
 		return
 	}
@@ -452,7 +454,11 @@ func (b *TelegramBot) buildQueuedRequestRunner(req *downloadRequest) error {
 			req.fn = fn
 		}
 		req.run = func(bot *TelegramBot, ctx context.Context) error {
-			bot.runDownloadWithContext(ctx, req.chatID, req.fn, req.single, req.forceRefresh, req.replyToID, req.settings, req.transferMode, req.mediaType, req.mediaID, req.storefront)
+			success := bot.runDownloadWithContextResult(ctx, req.chatID, req.fn, req.single, req.forceRefresh, req.replyToID, req.settings, req.transferMode, req.mediaType, req.mediaID, req.storefront)
+			if req.releaseID != "" && !bot.isShuttingDown() {
+				// Shutdown keeps the request, which then ends in the next runtime.
+				bot.finishSubscriptionDownload(req, success, ctx.Err() != nil)
+			}
 			return nil
 		}
 	case telegramTaskCover:

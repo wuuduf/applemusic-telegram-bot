@@ -47,12 +47,12 @@ func (b *TelegramBot) handleMessage(msg *Message) {
 		b.handleCommandWithContext(msg.Chat.ID, msg.Chat.Type, messageUserID(msg), cmd, args, msg.MessageID, msg.ReplyToMessage)
 		return
 	}
-	if !b.isAllowedChat(msg.Chat.ID) {
-		_ = b.sendMessage(msg.Chat.ID, b.localizeOutgoingText(msg.Chat.ID, "Not authorized for this bot."), nil)
-		return
-	}
-	if !b.isAllowedUser(messageUserID(msg)) {
-		_ = b.sendMessage(msg.Chat.ID, b.localizeOutgoingText(msg.Chat.ID, "Not authorized for this bot."), nil)
+	if !b.isAllowedChat(msg.Chat.ID) || !b.isAllowedUser(messageUserID(msg)) {
+		// In a group most messages are not meant for the bot; answering
+		// each of them would flood the chat.
+		if !isGroupChatType(msg.Chat.Type) || len(extractAppleMusicURLs(text)) > 0 {
+			_ = b.sendMessage(msg.Chat.ID, b.localizeOutgoingText(msg.Chat.ID, "Not authorized for this bot."), nil)
+		}
 		return
 	}
 	if msg.ReplyToMessage != nil && b.handleGuessReply(msg) {
@@ -64,6 +64,10 @@ func (b *TelegramBot) handleMessage(msg *Message) {
 	if b.handleURLTextBatch(msg.Chat.ID, msg.MessageID, text, false) == 0 {
 		return
 	}
+}
+
+func isGroupChatType(chatType string) bool {
+	return chatType == "group" || chatType == "supergroup" || chatType == "channel"
 }
 
 // allowUserAction enforces the per-user rate limiter. It returns true when the
@@ -394,7 +398,7 @@ func (b *TelegramBot) handleInlineQuery(q *InlineQuery) {
 		_ = b.answerInlineQuery(q.ID, []any{}, true)
 		return
 	}
-	entry, ok := b.getCachedAudio(trackID, b.maxFileBytes, "")
+	entry, ok := b.getCachedAudio(trackID, b.maxFileBytes, "", "")
 	results := []any{}
 	if ok {
 		entry = b.enrichCachedAudio(trackID, entry)

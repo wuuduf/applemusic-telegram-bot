@@ -17,6 +17,23 @@ All notable changes to this project will be documented in this file.
 - Optional bearer-token auth for the metrics/health HTTP endpoints via `telegram-metrics-auth-token`, with a startup warning when a non-loopback bind has no token.
 
 ### Security & stability
+- **Fix:** a ZIP with missing tracks is no longer cached and handed to later requests as the complete album. Albums and playlists that arrive incomplete, as a ZIP or one by one, now end with a message saying how many tracks failed; the artist and curator summaries name the affected albums, and `/history` and the Mini App show the task as partly failed. Music videos that the bot cannot download at all (no `media-user-token` or no mp4decrypt) do not count as missing.
+- **Fix:** tracks, music videos, conversions, station streams and animated artwork are written to a hidden `.amdl-part-*` file and renamed when complete. A canceled or killed task used to leave a cut-off or untagged file that the next request sent as finished. Files damaged by earlier versions cannot be recognized; use `/rf` for those. Leftover partial files are removed after 6 hours.
+- **Fix:** queued tasks start only after the Bot API has answered. When it was still starting (Compose starts both containers together), recovered tasks were dropped. Startup also retries the initial `deleteWebhook`, and interruptions caused by a lost Bot API connection no longer count toward the two-attempt limit.
+- **Fix:** the file_id cache survives rate limits and network errors. Cached sends are retried (for at most 15 seconds before the request is queued as a download; `/cancel` stops the wait in a running task), and an entry is only deleted when Telegram rejects the file_id.
+- **Fix:** `/sub` delivers every new album, not only the newest one, waits for the release date of announced albums, retries failed deliveries (after 1, 2, 4, 8 and 16 hours) and no longer re-sends an old album when the newest one is taken down. Resuming a paused subscription does not deliver what came out in between.
+- **Fix:** the song cache distinguishes the AAC types. A request for binaural or downmix AAC used to get a cached stereo file. Files of these two types are now saved as `... (binaural).m4a` / `... (downmix).m4a`. Cached AAC entries of older versions count as the configured `aac-type`.
+- **Fix:** AAC downloads are limited by the time without new data (`AMDL_HTTP_TIMEOUT_SEC`, 45s) instead of the total time, and are retried up to twice.
+- Apple Music API requests are repeated after connection resets and truncated responses, not only after timeouts and 429/5xx.
+- Muxing, converting, decrypting and HLS downloads may take 20 minutes instead of 2. `AMDL_CMD_TIMEOUT` still overrides every limit.
+- In groups the bot answers "Not authorized" only to commands and Apple Music links, not to every message.
+- `cover-format: original` no longer panics for items without artwork.
+- A startup warning when `telegram-allowed-chat-ids` is empty and the user whitelist is off, since anyone can use the bot then.
+- `/healthz` reports 503 with `polling_stale` when no `getUpdates` call has succeeded for about 3 minutes; new metric `amdl_telegram_polling_stale`.
+- The Mini App sends songs it has sent before from the file_id cache (`/rf` of the song, or of an album or playlist with it, drops the old file), and deletes finished tasks after 180 days.
+- The runtime image moves from Ubuntu 22.04 to 24.04 (FFmpeg 6.1, GPAC 2.2), and the binaries are built without debug symbols (about 30% smaller).
+- Compose waits until telegram-bot-api accepts connections and gives the bot 60 seconds to stop. **Behavior change:** `docker-compose.telegram-bot-api.yml` publishes its port on 127.0.0.1 only; set `TELEGRAM_BOT_API_BIND` to use another address.
+- CI also builds the arm64 image and runs the wrapper-manager CLI smoke test.
 - The Dockerfile's Bento4 download stage moves from Alpine 3.20, which no longer receives updates, to Alpine 3.25. Only that build stage changes (it fetches and checks the Bento4 zip); the runtime image and its contents are the same.
 - The bot's Docker image runs as a regular `app` user (UID/GID from the `APP_UID` / `APP_GID` build args, default 1000) instead of root, and the build checks the Bento4 SDK download against a pinned SHA-256. Setups upgraded from the root image need a one-time `chown` of their `downloads` and `bot-runtime` folders (see the README).
 - The Compose files pin `aiogram/telegram-bot-api` to `10.5` instead of `latest`, so a new upstream release can't change a running setup unexpectedly.

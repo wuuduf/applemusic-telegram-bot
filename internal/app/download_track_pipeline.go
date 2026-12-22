@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	apputils "github.com/wuuduf/applemusic-telegram-bot/utils"
 	"github.com/wuuduf/applemusic-telegram-bot/utils/lyrics"
 	"github.com/wuuduf/applemusic-telegram-bot/utils/runv2"
 	"github.com/wuuduf/applemusic-telegram-bot/utils/runv3"
@@ -32,6 +33,7 @@ type trackDownloadContext struct {
 	tagString         string
 	lrc               string
 	trackPath         string
+	partialPath       string // where the track is written until it is tagged
 	convertedPath     string
 	conversionEnabled bool
 	considerConverted bool
@@ -87,6 +89,8 @@ func ripTrack(session *DownloadSession, track *task.Track, token string, mediaUs
 		return
 	}
 	resolveTrackLocalizedMetadataStage(ctx)
+	ctx.partialPath = apputils.NewPartialPath(ctx.trackPath)
+	defer os.Remove(ctx.partialPath)
 	if !downloadTrackMediaStage(ctx) {
 		return
 	}
@@ -100,11 +104,13 @@ func handleTrackMusicVideoStage(session *DownloadSession, track *task.Track, tok
 	if len(mediaUserToken) <= 50 {
 		fmt.Println("Invalid media-user-token")
 		session.Counter.Error++
+		session.SkippedVideos++
 		return
 	}
 	if _, err := exec.LookPath("mp4decrypt"); err != nil {
 		fmt.Println("mp4decrypt is not found.")
 		session.Counter.Error++
+		session.SkippedVideos++
 		return
 	}
 	if _, err := os.Stat(track.SaveDir); os.IsNotExist(err) {
@@ -203,6 +209,11 @@ func resolveTrackDownloadContextStage(session *DownloadSession, track *task.Trac
 		"{Tag}", ctx.tagString,
 		"{Codec}", track.Codec,
 	).Replace(cfg.SongFileFormat)
+	if aacType := normalizeTelegramAACType(cfg.AacType); session.DlAac && !ctx.needDlAacLc && (aacType == "aac-binaural" || aacType == "aac-downmix") {
+		// These are different mixes of the song. They need a file name of
+		// their own, or a stereo file downloaded earlier would be reused.
+		songName += " (" + strings.TrimPrefix(aacType, "aac-") + ")"
+	}
 	fmt.Println(songName)
 	filename := fmt.Sprintf("%s.m4a", forbiddenNames.ReplaceAllString(songName, "_"))
 	track.SaveName = filename
@@ -337,7 +348,7 @@ func downloadTrackMediaStage(ctx *trackDownloadContext) bool {
 			ctx.session.Counter.Error++
 			return false
 		}
-		if _, err := runv3.RunWithContext(ctx.session.downloadContext(), ctx.track.ID, ctx.trackPath, ctx.token, ctx.mediaUserToken, false, "", ctx.session.ActiveProgress); err != nil {
+		if _, err := runv3.RunWithContext(ctx.session.downloadContext(), ctx.track.ID, ctx.partialPath, ctx.token, ctx.mediaUserToken, false, "", ctx.session.ActiveProgress); err != nil {
 			fmt.Println("Failed to dl aac-lc:", err)
 			if errors.Is(err, runv3.ErrUnavailable) {
 				ctx.session.Counter.Unavailable++
@@ -355,7 +366,7 @@ func downloadTrackMediaStage(ctx *trackDownloadContext) bool {
 		ctx.session.Counter.Unavailable++
 		return false
 	}
-	if err := runv2.RunWithContext(ctx.session.downloadContext(), ctx.track.ID, trackM3U8URL, ctx.trackPath, ctx.session.Config, ctx.session.ActiveProgress); err != nil {
+	if err := runv2.RunWithContext(ctx.session.downloadContext(), ctx.track.ID, trackM3U8URL, ctx.partialPath, ctx.session.Config, ctx.session.ActiveProgress); err != nil {
 		fmt.Println("Failed to run v2:", err)
 		ctx.session.Counter.Error++
 		return false
@@ -403,7 +414,7 @@ func postProcessTrackStage(ctx *trackDownloadContext) bool {
 			tags = append(tags, fmt.Sprintf("cover=%s", ctx.track.CoverPath))
 		}
 	}
-	if _, err := runMP4BoxWithTags(ctx.session.downloadContext(), tags, ctx.trackPath); err != nil {
+	if _, err := runMP4BoxWithTags(ctx.session.downloadContext(), tags, ctx.partialPath); err != nil {
 		fmt.Printf("Embed failed: %v\n", err)
 		ctx.session.Counter.Error++
 		return false
@@ -411,14 +422,19 @@ func postProcessTrackStage(ctx *trackDownloadContext) bool {
 	if strings.TrimSpace(ctx.track.CoverPath) != "" && (strings.Contains(ctx.track.PreID, "pl.") || strings.Contains(ctx.track.PreID, "ra.")) && ctx.cfg.DlAlbumcoverForPlaylist {
 		if err := os.Remove(ctx.track.CoverPath); err != nil {
 			fmt.Printf("Error deleting file: %s\n", ctx.track.CoverPath)
-			ctx.session.Counter.Error++
-			return false
 		}
 	}
-	ctx.track.SavePath = ctx.trackPath
+	ctx.track.SavePath = ctx.partialPath
 	if err := writeMP4TagsWithMetadata(ctx.track, ctx.lrc, ctx.cfg, ctx.localizedMetadata); err != nil {
 		fmt.Println("⚠ Failed to write tags in media:", err)
 	}
+	ctx.track.SavePath = ""
+	if err := apputils.CommitPartialFile(ctx.partialPath, ctx.trackPath); err != nil {
+		fmt.Println("Failed to save track:", err)
+		ctx.session.Counter.Error++
+		return false
+	}
+	ctx.track.SavePath = ctx.trackPath
 	convertIfNeeded(ctx.session, ctx.track, ctx.lrc)
 	return true
 }

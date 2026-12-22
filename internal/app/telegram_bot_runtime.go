@@ -42,6 +42,9 @@ func runTelegramBot(appleToken string) {
 		logWarnf("telegram-bot-token is not set. Add it to config.yaml or TELEGRAM_BOT_TOKEN.")
 		return
 	}
+	if len(Config.TelegramAllowedChatIDs) == 0 && !Config.TelegramUserWhitelistEnabled {
+		logWarnf("telegram-allowed-chat-ids is empty: anyone who finds this bot can use it with your Apple Music account. List the allowed chats, or set telegram-user-whitelist-enabled.")
+	}
 	sharedstorage.ApplyTelegramStorageOverrides(&Config)
 	configureTelegramTempDir(&Config)
 	signalCtx, stopSignal := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

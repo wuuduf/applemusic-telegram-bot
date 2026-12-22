@@ -250,13 +250,6 @@ func (b *TelegramBot) downloadArtistSongsCollection(session *DownloadSession, ar
 	return nil
 }
 
-type albumCollectionDownloadResult struct {
-	Total     int
-	Succeeded int
-	Failed    int
-	SentAny   bool
-}
-
 func formatArtistLPAlbumProgress(index int, total int, album sharedcatalog.ArtistRelationshipItem) string {
 	albumName := strings.TrimSpace(album.Name)
 	if albumName == "" {
@@ -277,13 +270,12 @@ func isContextCancellationError(err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
-func (b *TelegramBot) sendPreparedDownloadPaths(session *DownloadSession, chatID int64, replyToID int, status *DownloadStatus, settings ChatDownloadSettings, paths []string, primaryCount int) bool {
-	if len(paths) == 0 {
-		return false
-	}
-	sentAny := false
+// sendPreparedDownloadPaths sends the media files followed by the extra files
+// (lyrics, covers) and returns how many of the primaryCount media files arrived.
+func (b *TelegramBot) sendPreparedDownloadPaths(session *DownloadSession, chatID int64, replyToID int, status *DownloadStatus, settings ChatDownloadSettings, paths []string, primaryCount int) int {
+	sentPrimary := 0
 	for idx, path := range paths {
-		if idx >= primaryCount && !sentAny {
+		if idx >= primaryCount && sentPrimary == 0 {
 			if status != nil {
 				status.UpdateSync("Primary media upload failed. Skip extra files (lyrics/cover/animated).", 0, 0)
 			}
@@ -298,14 +290,16 @@ func (b *TelegramBot) sendPreparedDownloadPaths(session *DownloadSession, chatID
 			}
 			continue
 		}
-		sentAny = true
+		if idx < primaryCount {
+			sentPrimary++
+		}
 	}
-	return sentAny
+	return sentPrimary
 }
 
-func (b *TelegramBot) runArtistLPAlbumZipTransferWithContext(ctx context.Context, chatID int64, replyToID int, forceRefresh bool, settings ChatDownloadSettings, albumID string, storefront string, status *DownloadStatus, progress func(phase string, done, total int64)) (bool, error) {
-	if !forceRefresh && b.trySendCachedBundleZip(chatID, mediaTypeAlbum, albumID, replyToID, settings) {
-		return true, nil
+func (b *TelegramBot) runArtistLPAlbumZipTransferWithContext(ctx context.Context, chatID int64, replyToID int, forceRefresh bool, settings ChatDownloadSettings, albumID string, storefront string, status *DownloadStatus, progress func(phase string, done, total int64)) (collectionDelivery, error) {
+	if !forceRefresh && b.trySendCachedBundleZip(ctx, chatID, mediaTypeAlbum, albumID, replyToID, settings) {
+		return collectionDelivery{Sent: 1}, nil
 	}
 
 	// The album is downloaded completely before it is zipped and sent, so
@@ -317,6 +311,7 @@ func (b *TelegramBot) runArtistLPAlbumZipTransferWithContext(ctx context.Context
 		session      *DownloadSession
 		paths        []string
 		primaryCount int
+		missing      int
 	)
 	coreErr := func() error {
 		releaseCore, err := b.acquireDownloadCore(ctx, mediaTypeAlbum, albumID)
@@ -338,18 +333,20 @@ func (b *TelegramBot) runArtistLPAlbumZipTransferWithContext(ctx context.Context
 
 		paths = append([]string{}, session.LastDownloadedPaths...)
 		primaryCount = len(paths)
+		missing = session.missingTracks()
 		if primaryCount == 0 {
 			return errNoFilesDownloaded
 		}
 		paths = b.augmentDownloadedPaths(paths, settings)
-		fmt.Printf("telegram artist LP album ready chat=%d album=%s primary=%d total=%d transfer=%s\n", chatID, albumID, primaryCount, len(paths), transferModeZip)
+		fmt.Printf("telegram artist LP album ready chat=%d album=%s primary=%d missing=%d total=%d transfer=%s\n", chatID, albumID, primaryCount, missing, len(paths), transferModeZip)
 		return nil
 	}()
 	if coreErr != nil {
-		return false, coreErr
+		return collectionDelivery{}, coreErr
 	}
 	if forceRefresh && primaryCount > 0 {
 		b.purgeTargetCaches(&AppleURLTarget{MediaType: mediaTypeAlbum, ID: albumID})
+		b.purgeSongDocuments(session.downloadedTrackIDs()...)
 	}
 	if b.cleanupTracker != nil {
 		b.cleanupTracker.RecordPaths(paths)
@@ -362,11 +359,15 @@ func (b *TelegramBot) runArtistLPAlbumZipTransferWithContext(ctx context.Context
 	}
 	zipPath, displayName, err := createZipFromPaths(paths)
 	if err != nil {
-		return false, err
+		return collectionDelivery{}, err
 	}
 	defer os.Remove(zipPath)
 
-	cacheKey := b.bundleZipCacheKey(mediaTypeAlbum, albumID, settings)
+	cacheKey := ""
+	if missing == 0 {
+		// A ZIP with missing tracks must not be served to later requests.
+		cacheKey = b.bundleZipCacheKey(mediaTypeAlbum, albumID, settings)
+	}
 	if err := b.sendDocumentFileWithContext(session.downloadContext(), chatID, zipPath, displayName, replyToID, status, cacheKey); err != nil {
 		sanitized := sanitizeTelegramError(err, b.token)
 		fmt.Printf("send artist LP ZIP error (album:%s): %s\n", albumID, sanitized)
@@ -375,23 +376,24 @@ func (b *TelegramBot) runArtistLPAlbumZipTransferWithContext(ctx context.Context
 			if status != nil {
 				status.UpdateSync("ZIP exceeds Telegram limit or upload stalled, fallback to one-by-one transfer.", 0, 0)
 			}
-			return b.sendPreparedDownloadPaths(session, chatID, replyToID, status, settings, paths, primaryCount), nil
+			sent := b.sendPreparedDownloadPaths(session, chatID, replyToID, status, settings, paths, primaryCount)
+			return collectionDelivery{Sent: sent, Missing: missing + primaryCount - sent}, nil
 		}
-		return false, err
+		return collectionDelivery{}, err
 	}
-	return true, nil
+	return collectionDelivery{Sent: primaryCount, Missing: missing}, nil
 }
 
-func (b *TelegramBot) runArtistLPAlbumTransferWithContext(ctx context.Context, chatID int64, replyToID int, forceRefresh bool, settings ChatDownloadSettings, transferMode string, albumID string, storefront string, status *DownloadStatus, statusLabelPrefix string, progress func(phase string, done, total int64)) (bool, error) {
+func (b *TelegramBot) runArtistLPAlbumTransferWithContext(ctx context.Context, chatID int64, replyToID int, forceRefresh bool, settings ChatDownloadSettings, transferMode string, albumID string, storefront string, status *DownloadStatus, statusLabelPrefix string, progress func(phase string, done, total int64)) (collectionDelivery, error) {
 	switch transferMode {
 	case transferModeZip:
 		return b.runArtistLPAlbumZipTransferWithContext(ctx, chatID, replyToID, forceRefresh, settings, albumID, storefront, status, progress)
 	default:
-		handled, sentAny, err := b.runCollectionOneByOneSequentialWithContext(ctx, chatID, replyToID, forceRefresh, settings, mediaTypeAlbum, albumID, storefront, status, statusLabelPrefix, progress)
+		handled, delivery, err := b.runCollectionOneByOneSequentialWithContext(ctx, chatID, replyToID, forceRefresh, settings, mediaTypeAlbum, albumID, storefront, status, statusLabelPrefix, progress)
 		if !handled {
-			return false, fmt.Errorf("album one-by-one handler unavailable")
+			return delivery, fmt.Errorf("album one-by-one handler unavailable")
 		}
-		return sentAny, err
+		return delivery, err
 	}
 }
 
@@ -432,7 +434,7 @@ func (b *TelegramBot) downloadArtistLPAlbumsCollectionWithContext(ctx context.Co
 			}
 			status.Update(albumProgressLabel+" · "+phase, done, total)
 		}
-		sentAny, albumErr := b.runArtistLPAlbumTransferWithContext(ctx, chatID, replyToID, forceRefresh, settings, transferMode, albumID, storefront, status, albumProgressLabel, albumProgress)
+		delivery, albumErr := b.runArtistLPAlbumTransferWithContext(ctx, chatID, replyToID, forceRefresh, settings, transferMode, albumID, storefront, status, albumProgressLabel, albumProgress)
 		if albumErr != nil {
 			if isContextCancellationError(albumErr) {
 				return result, albumErr
@@ -446,9 +448,8 @@ func (b *TelegramBot) downloadArtistLPAlbumsCollectionWithContext(ctx context.Co
 			}
 			continue
 		}
-		if sentAny {
-			result.SentAny = true
-			result.Succeeded++
+		if delivery.sentAny() {
+			result.addAlbum(firstNonEmpty(strings.TrimSpace(album.Name), albumID), delivery)
 		} else {
 			result.Failed++
 			if status != nil {
@@ -500,7 +501,7 @@ func (b *TelegramBot) downloadCuratorAlbumsCollectionWithContext(ctx context.Con
 			}
 			status.Update(albumProgressLabel+" · "+phase, done, total)
 		}
-		sentAny, albumErr := b.runArtistLPAlbumTransferWithContext(ctx, chatID, replyToID, forceRefresh, settings, transferMode, albumID, storefront, status, albumProgressLabel, albumProgress)
+		delivery, albumErr := b.runArtistLPAlbumTransferWithContext(ctx, chatID, replyToID, forceRefresh, settings, transferMode, albumID, storefront, status, albumProgressLabel, albumProgress)
 		if albumErr != nil {
 			if isContextCancellationError(albumErr) {
 				return result, albumErr
@@ -514,9 +515,8 @@ func (b *TelegramBot) downloadCuratorAlbumsCollectionWithContext(ctx context.Con
 			}
 			continue
 		}
-		if sentAny {
-			result.SentAny = true
-			result.Succeeded++
+		if delivery.sentAny() {
+			result.addAlbum(firstNonEmpty(strings.TrimSpace(album.Name), albumID), delivery)
 		} else {
 			result.Failed++
 			if status != nil {

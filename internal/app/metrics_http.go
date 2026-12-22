@@ -19,6 +19,7 @@ const defaultTelegramMetricsHTTPShutdownWait = 5 * time.Second
 type telegramMetricsHTTPSnapshot struct {
 	TakenAt         time.Time
 	ShuttingDown    bool
+	PollingStale    bool
 	Queue           telegramTaskLoad
 	Metrics         runtimeMetricsSnapshot
 	TaskCurrent     map[string]taskTypeCurrentStats
@@ -30,6 +31,7 @@ type telegramHealthResponse struct {
 	OK              bool                            `json:"ok"`
 	TakenAt         string                          `json:"taken_at"`
 	ShuttingDown    bool                            `json:"shutting_down"`
+	PollingStale    bool                            `json:"polling_stale"` // no successful getUpdates for minutes
 	ResourceBlocked bool                            `json:"resource_blocked"`
 	ResourceReason  string                          `json:"resource_reason,omitempty"`
 	Queue           telegramTaskLoad                `json:"queue"`
@@ -50,6 +52,7 @@ func (b *TelegramBot) collectMetricsHTTPSnapshot() telegramMetricsHTTPSnapshot {
 	if b == nil {
 		return snapshot
 	}
+	snapshot.PollingStale = b.pollingStale(snapshot.TakenAt)
 	snapshot.Queue = b.dailyRestartTaskLoad()
 	snapshot.TaskCurrent = b.trackedRequestStatsByType()
 	if b.resourceGuard != nil {
@@ -129,9 +132,10 @@ func (b *TelegramBot) serveMetricsHTTP(w http.ResponseWriter, _ *http.Request) {
 func (b *TelegramBot) serveHealthzHTTP(w http.ResponseWriter, _ *http.Request) {
 	snapshot := b.collectMetricsHTTPSnapshot()
 	resp := telegramHealthResponse{
-		OK:              !snapshot.ShuttingDown && !snapshot.ResourceBlocked,
+		OK:              !snapshot.ShuttingDown && !snapshot.ResourceBlocked && !snapshot.PollingStale,
 		TakenAt:         snapshot.TakenAt.Format(time.RFC3339),
 		ShuttingDown:    snapshot.ShuttingDown,
+		PollingStale:    snapshot.PollingStale,
 		ResourceBlocked: snapshot.ResourceBlocked,
 		ResourceReason:  snapshot.ResourceReason,
 		Queue:           snapshot.Queue,
@@ -151,6 +155,7 @@ func formatPrometheusMetrics(snapshot telegramMetricsHTTPSnapshot) string {
 	var builder strings.Builder
 
 	writePrometheusMetric(&builder, "amdl_telegram_shutting_down", nil, boolToFloat(snapshot.ShuttingDown))
+	writePrometheusMetric(&builder, "amdl_telegram_polling_stale", nil, boolToFloat(snapshot.PollingStale))
 	writePrometheusMetric(&builder, "amdl_telegram_resource_blocked", nil, boolToFloat(snapshot.ResourceBlocked))
 	writePrometheusMetric(&builder, "amdl_telegram_queue_current", nil, snapshot.Queue.Queued)
 	writePrometheusMetric(&builder, "amdl_telegram_workers_active", nil, snapshot.Queue.Active)

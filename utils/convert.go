@@ -143,17 +143,23 @@ func ConvertIfNeededWithContext(ctx context.Context, track *task.Track, lrc stri
 	if progress != nil {
 		progress("Converting", 0, 0)
 	}
-	args, err := buildFFmpegArgs(cfg.FFmpegPath, srcPath, outPath, targetFmt, cfg.ConvertExtraArgs, coverPath, lrc)
+	partialPath := NewPartialPath(outPath)
+	defer os.Remove(partialPath)
+	args, err := buildFFmpegArgs(cfg.FFmpegPath, srcPath, partialPath, targetFmt, cfg.ConvertExtraArgs, coverPath, lrc)
 	if err != nil {
 		fmt.Println("Conversion config error:", err)
 		return
 	}
 
 	fmt.Printf("Converting -> %s ...\n", targetFmt)
-	result, err := cmdrunner.RunWithOptions(ctx, cfg.FFmpegPath, args, cmdrunner.RunOptions{})
+	result, err := cmdrunner.RunWithOptions(ctx, cfg.FFmpegPath, args, cmdrunner.RunOptions{Long: true})
 	if err != nil {
 		fmt.Println("Conversion failed:", err)
 		// leave original
+		return
+	}
+	if err := CommitPartialFile(partialPath, outPath); err != nil {
+		fmt.Println("Conversion failed:", err)
 		return
 	}
 	fmt.Printf("Conversion completed in %s: %s\n", result.Duration.Truncate(time.Millisecond), filepath.Base(outPath))

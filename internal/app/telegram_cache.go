@@ -1,6 +1,8 @@
 package app
 
 import (
+	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -10,6 +12,7 @@ import (
 	"time"
 
 	"github.com/wuuduf/applemusic-telegram-bot/utils/ampapi"
+	"github.com/wuuduf/applemusic-telegram-bot/utils/task"
 )
 
 func cloneCachedAudioMap(items map[string]CachedAudio) map[string]CachedAudio {
@@ -47,6 +50,13 @@ func cloneCachedVideoMap(items map[string]CachedVideo) map[string]CachedVideo {
 }
 
 const (
+	oversizedZipSuffix = "|oversized"
+	// zipNoteTTL limits how long a ZIP is taken to be oversized, or tracks
+	// missing from it are taken to be unavailable, before trying again.
+	zipNoteTTL = 7 * 24 * time.Hour
+)
+
+const (
 	telegramCacheDirPerm  = 0o700
 	telegramCacheFilePerm = 0o600
 )
@@ -81,11 +91,113 @@ func (b *TelegramBot) audioCacheKey(trackID string, entry CachedAudio) string {
 	if aacType := normalizeTelegramAACType(entry.AACType); aacType != "" && normalizeTelegramFormat(entry.Format) == telegramFormatAac {
 		key += "|" + aacType
 	}
+	if entry.NoLyrics {
+		key += "|nolyrics"
+	}
+	if entry.NoCover {
+		key += "|nocover"
+	}
+	if entry.RequestedFor != "" {
+		key += "|for:" + entry.RequestedFor
+	}
 	return key
 }
 
+// standard reports an entry any request may get: lyrics and cover embedded,
+// in the format it is stored under.
+func (entry CachedAudio) standard() bool {
+	return !entry.NoLyrics && !entry.NoCover && entry.RequestedFor == ""
+}
+
 func (b *TelegramBot) bundleZipCacheKey(mediaType, mediaID string, settings ChatDownloadSettings) string {
+	if normalizeTelegramFormat(settings.Format) != telegramFormatAac {
+		settings.AACType = "" // no influence on the files
+	}
 	return fmt.Sprintf("%s:%s|%s|zip", mediaType, mediaID, cacheProfileKey(settings))
+}
+
+// wantedAudio describes the file that a request with settings asks for.
+func wantedAudio(settings ChatDownloadSettings) CachedAudio {
+	normalized := normalizeChatSettings(settings)
+	return CachedAudio{
+		Format:   normalized.Format,
+		AACType:  normalized.AACType,
+		NoLyrics: !normalized.EmbedLyrics,
+		NoCover:  !normalized.EmbedCover,
+	}
+}
+
+// songDocumentCacheKey is where a song is stored that Telegram only took as a
+// document. It is named after the request, not after the file that came out.
+func (b *TelegramBot) songDocumentCacheKey(trackID string, settings ChatDownloadSettings) string {
+	return mediaTypeSong + ":" + b.audioCacheKey(trackID, wantedAudio(settings)) + "|document"
+}
+
+func chatCacheKeySuffix(chatID int64) string { return fmt.Sprintf("|chat:%d", chatID) }
+
+// deliveryKey names the file a song or music video request ends in. Tasks
+// that produce the same file wait for each other.
+func (b *TelegramBot) deliveryKey(mediaType, mediaID string, settings ChatDownloadSettings, mvVariantKey string) string {
+	if mediaID == "" {
+		return ""
+	}
+	if mediaType == mediaTypeMusicVideo {
+		return b.mvCacheKey(mediaID, settings, mvVariantKey, "video")
+	}
+	return b.songDocumentCacheKey(mediaID, settings)
+}
+
+// zipContent describes what decides the size of a ZIP besides its cache key:
+// the quality limits, and the tracks of a playlist, which can change. It is
+// empty when that cannot be told, as for stations, which play something else
+// every time.
+func (b *TelegramBot) zipContent(ctx context.Context, mediaType, mediaID, storefront string) string {
+	content := fmt.Sprintf("%d-%d-%d", Config.AlacMax, Config.AtmosMax, Config.MVMax)
+	switch mediaType {
+	case mediaTypeStation:
+		return ""
+	case mediaTypePlaylist:
+		playlist := task.NewPlaylist(firstNonEmpty(storefront, Config.Storefront), mediaID)
+		playlist.Context = ctx
+		if err := playlist.GetResp(b.currentAppleToken(), Config.Language); err != nil {
+			logWarnf("tracks of playlist %s not loaded: %v", mediaID, err)
+			return ""
+		}
+		hash := sha256.New()
+		for _, track := range playlist.Tracks {
+			fmt.Fprintln(hash, track.ID)
+		}
+		content += fmt.Sprintf("|%x", hash.Sum(nil)[:8])
+	}
+	return content
+}
+
+// rememberOversizedZip notes that a ZIP does not fit into a Telegram message,
+// so that the next request does not download everything to find out.
+func (b *TelegramBot) rememberOversizedZip(ctx context.Context, mediaType, mediaID, storefront string, settings ChatDownloadSettings, zipPath string) {
+	info, err := os.Stat(zipPath)
+	if err != nil || info.Size() <= b.maxFileBytes {
+		return
+	}
+	content := b.zipContent(ctx, mediaType, mediaID, storefront)
+	if content == "" {
+		return
+	}
+	key := b.bundleZipCacheKey(mediaType, mediaID, settings) + oversizedZipSuffix
+	b.cacheMu.Lock()
+	defer b.cacheMu.Unlock()
+	if b.docCache == nil {
+		b.docCache = make(map[string]CachedDocument)
+	}
+	b.docCache[key] = CachedDocument{FileSize: info.Size(), Content: content, UpdatedAt: time.Now()}
+	b.markCacheDirtyLocked(cacheKindDocument, key)
+	b.requestCacheSave()
+}
+
+func (b *TelegramBot) zipKnownOversized(ctx context.Context, mediaType, mediaID, storefront string, settings ChatDownloadSettings) bool {
+	entry, ok := b.getCachedDocument(b.bundleZipCacheKey(mediaType, mediaID, settings) + oversizedZipSuffix)
+	return ok && entry.FileSize > b.maxFileBytes && time.Since(entry.UpdatedAt) < zipNoteTTL &&
+		entry.Content != "" && entry.Content == b.zipContent(ctx, mediaType, mediaID, storefront)
 }
 
 func (b *TelegramBot) mvCacheKey(mvID string, settings ChatDownloadSettings, variantKey string, mode string) string {
@@ -93,7 +205,10 @@ func (b *TelegramBot) mvCacheKey(mvID string, settings ChatDownloadSettings, var
 	if selector == "" {
 		selector = "auto"
 	}
-	return fmt.Sprintf("%s:%s|vk:%s|%s|%s", mediaTypeMusicVideo, mvID, selector, cacheProfileKey(settings), mode)
+	// The settings for songs do not change a video. The rest of the profile
+	// keeps its default values, so entries of older versions are still found.
+	profile := cacheProfileKey(ChatDownloadSettings{MVAudioType: settings.MVAudioType})
+	return fmt.Sprintf("%s:%s|vk:%s|%s|%s", mediaTypeMusicVideo, mvID, selector, profile, mode)
 }
 
 func (b *TelegramBot) loadCache() {
@@ -967,9 +1082,15 @@ func (b *TelegramBot) purgeSongDocuments(trackIDs ...string) {
 	}
 }
 
-// getCachedAudio finds the best cached file of a track. An empty format means
-// any; aacType only matters for AAC.
+// getCachedAudio finds the best cached file of a track with embedded lyrics
+// and cover. An empty format means any; aacType only matters for AAC.
 func (b *TelegramBot) getCachedAudio(trackID string, maxBytes int64, format string, aacType string) (CachedAudio, bool) {
+	return b.findCachedAudio(trackID, maxBytes, CachedAudio{Format: format, AACType: aacType})
+}
+
+// findCachedAudio looks for a file like want: its format, AAC type and
+// embedding.
+func (b *TelegramBot) findCachedAudio(trackID string, maxBytes int64, want CachedAudio) (CachedAudio, bool) {
 	if trackID == "" {
 		return CachedAudio{}, false
 	}
@@ -979,12 +1100,12 @@ func (b *TelegramBot) getCachedAudio(trackID string, maxBytes int64, format stri
 		return CachedAudio{}, false
 	}
 	var candidates []CachedAudio
-	normalized := normalizeTelegramFormat(format)
+	normalized := normalizeTelegramFormat(want.Format)
 	if normalized != "" {
-		lookup := func(aacType string) {
+		lookup := func(wanted CachedAudio) {
 			for _, compressed := range []bool{false, true} {
-				key := b.audioCacheKey(trackID, CachedAudio{Format: normalized, Compressed: compressed, AACType: aacType})
-				if entry, ok := b.cache[key]; ok {
+				wanted.Compressed = compressed
+				if entry, ok := b.cache[b.audioCacheKey(trackID, wanted)]; ok {
 					if entry.Format == "" {
 						entry.Format = normalized
 					}
@@ -992,17 +1113,25 @@ func (b *TelegramBot) getCachedAudio(trackID string, maxBytes int64, format stri
 				}
 			}
 		}
-		aacType = normalizeTelegramAACType(aacType)
-		lookup(aacType)
-		if len(candidates) == 0 && normalized == telegramFormatAac && aacType == configuredAACType() {
+		want.Format, want.AACType = normalized, normalizeTelegramAACType(want.AACType)
+		lookup(want)
+		switch {
+		case len(candidates) > 0:
+		case normalized == telegramFormatAac && want.AACType == configuredAACType():
 			// Older versions did not store the type; most of their AAC
 			// files were made with the configured default.
-			lookup("")
+			want.AACType = ""
+			lookup(want)
+		case normalized == telegramFormatAlac:
+			// Songs without a lossless version are sent as AAC.
+			want.RequestedFor = normalized
+			want.Format, want.AACType = telegramFormatAac, defaultTelegramAACType
+			lookup(want)
 		}
 	} else {
 		prefix := trackID + "|"
 		for key, entry := range b.cache {
-			if !strings.HasPrefix(key, prefix) {
+			if !strings.HasPrefix(key, prefix) || !entry.standard() {
 				continue
 			}
 			if entry.Format == "" {

@@ -1737,8 +1737,12 @@ func TestSendAudioFileUsesActualFormatFromMeta(t *testing.T) {
 	if _, ok := bot.getCachedAudio("track-1", bot.maxFileBytes, telegramFormatAac, defaultTelegramAACType); !ok {
 		t.Fatalf("expected AAC cache entry")
 	}
-	if _, ok := bot.getCachedAudio("track-1", bot.maxFileBytes, telegramFormatAlac, ""); ok {
+	if _, ok := bot.cache[bot.cacheKey("track-1", telegramFormatAlac, false)]; ok {
 		t.Fatalf("did not expect ALAC cache entry for AAC fallback output")
+	}
+	// The next ALAC request gets the same file, still labeled AAC.
+	if entry, ok := bot.getCachedAudio("track-1", bot.maxFileBytes, telegramFormatAlac, ""); !ok || entry.Format != telegramFormatAac {
+		t.Fatalf("expected the AAC substitute for ALAC requests, got %+v (%t)", entry, ok)
 	}
 }
 

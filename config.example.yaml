@@ -88,6 +88,7 @@ telegram-search-limit: 8          # Results per search
 telegram-search-language: "zh-Hans"      # Optional search language override (e.g. zh-Hans, zh-Hant)
 telegram-max-file-mb: 50          # Max file size to send
 telegram-download-folder: ""      # Optional override for downloads
+telegram-keep-local-files: false  # false: files are deleted as soon as they are sent, and the same link is answered with the Telegram file_id. true: keep them in the save folders until telegram-download-max-gb is exceeded.
 telegram-cache-file: "telegram-cache.json" # Legacy file_id cache and SQLite import source. Determines the default database directory. Docker 推荐挂目录并设为 /app/runtime/telegram-cache.json
 telegram-state-file: ""           # Legacy runtime snapshot and SQLite import source. Empty -> auto (cache basename + .state.json)
 telegram-storage-backend: "sqlite" # Cache, state, history and quota use SQLite by default. Legacy "json" uses separate files. Mini App requires SQLite.

@@ -68,13 +68,13 @@ func (e *telegramAPIError) rateLimited() bool {
 }
 
 // retryable reports whether repeating the call can succeed: rate limits,
-// gateway failures, a response cut off mid-body, or a transient condition
+// server failures, a response cut off mid-body, or a transient condition
 // named in the response.
 func (e *telegramAPIError) retryable() bool {
 	if e == nil || e.invalidFileID() {
 		return false
 	}
-	if e.rateLimited() || e.hasCode(http.StatusBadGateway) {
+	if e.rateLimited() || max(e.StatusCode, e.ErrorCode) >= http.StatusInternalServerError {
 		return true
 	}
 	if errors.Is(e.cause, io.EOF) || errors.Is(e.cause, io.ErrUnexpectedEOF) {

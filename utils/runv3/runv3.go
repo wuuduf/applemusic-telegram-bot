@@ -706,7 +706,8 @@ func ExtMvDataWithContext(ctx context.Context, keyAndUrls string, savePath strin
 	key := segments[0]
 	//fmt.Println(key)
 	urls := segments[1:]
-	tempFile, err := os.CreateTemp("", "enc_mv_data-*.mp4")
+	// Next to the result: the bot deletes that folder if it gets killed.
+	tempFile, err := os.CreateTemp(filepath.Dir(savePath), "enc_mv_data-*.mp4")
 	if err != nil {
 		fmt.Printf("创建文件失败：%v\n", err)
 		return err
@@ -803,7 +804,7 @@ func ExtMvDataWithContext(ctx context.Context, keyAndUrls string, savePath strin
 	}
 	fmt.Println("\nDownloaded.")
 
-	result, err := cmdrunner.RunWithOptions(ctx, "mp4decrypt", []string{"--key", key, tempFile.Name(), filepath.Base(savePath)}, cmdrunner.RunOptions{
+	result, err := cmdrunner.RunWithOptions(ctx, "mp4decrypt", []string{"--key", key, filepath.Base(tempFile.Name()), filepath.Base(savePath)}, cmdrunner.RunOptions{
 		Long: true,
 		Dir:  filepath.Dir(savePath), // 设置 mp4decrypt 的工作目录以解决中文路径错误
 	})

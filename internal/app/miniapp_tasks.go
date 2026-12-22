@@ -456,7 +456,7 @@ func (app *miniApp) checkpoint(ctx context.Context, owner int64, task *miniTask,
 
 func (app *miniApp) process(ctx context.Context, owner int64, task *miniTask) error {
 	defer app.bot.cleanupTracker.beginTask()()
-	workspace, err := os.MkdirTemp(os.Getenv("AMDL_TMPDIR"), "mini-")
+	workspace, err := os.MkdirTemp(os.Getenv("AMDL_TMPDIR"), app.bot.workspacePrefix())
 	if err != nil {
 		return err
 	}
@@ -515,7 +515,7 @@ func (app *miniApp) process(ctx context.Context, owner int64, task *miniTask) er
 		return nil
 	}
 	if len(paths) == len(task.Items) {
-		path, _, err := createZipFromPaths(paths)
+		path, _, err := app.bot.createZipFromPaths(paths)
 		if err == nil {
 			defer os.Remove(path)
 			return app.deliverFile(ctx, owner, task, task.Items, path, sanitizeFileBaseName(task.Album.Name)+".zip", "")

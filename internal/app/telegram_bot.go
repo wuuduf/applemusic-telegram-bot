@@ -174,6 +174,7 @@ func newTelegramBot(token, appleToken string, appleTokenAuto bool) *TelegramBot 
 	if state != nil {
 		bot.applyRuntimeState(state)
 	}
+	bot.removeStaleWorkspaces()
 	bot.startDownloadWorker()
 	bot.startMetricsReporter()
 	bot.cleanupTracker.start()

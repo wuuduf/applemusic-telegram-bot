@@ -67,6 +67,9 @@ type fakeTelegram struct {
 	calls         []fakeTelegramCall
 	longPolls     int
 	changed       chan struct{}
+	// fail (may be nil) returns the error code and description to answer a
+	// call with, or 0 to let it succeed.
+	fail func(call fakeTelegramCall) (int, string)
 }
 
 func newFakeTelegram(t *testing.T) *fakeTelegram {
@@ -103,7 +106,15 @@ func (f *fakeTelegram) serve(w http.ResponseWriter, r *http.Request) {
 	call.MessageID = f.nextMessageID
 	f.calls = append(f.calls, call)
 	f.notifyLocked()
+	fail := f.fail
 	f.mu.Unlock()
+	if fail != nil {
+		if code, description := fail(call); code != 0 {
+			w.WriteHeader(code)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error_code": code, "description": description})
+			return
+		}
+	}
 
 	var result any
 	switch method {

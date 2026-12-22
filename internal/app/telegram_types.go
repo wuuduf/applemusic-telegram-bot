@@ -173,6 +173,8 @@ func applyTelegramAudioEmbeddingPolicy(session *DownloadSession, settings ChatDo
 }
 
 type TelegramBot struct {
+	// deliveries holds a lock per file that is being downloaded and sent.
+	deliveries keyLocks
 	guess      guessManager
 	miniApp    *miniApp
 	token      string

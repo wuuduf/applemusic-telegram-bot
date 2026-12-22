@@ -811,11 +811,11 @@ func (b *TelegramBot) buildDownloadWorkerFn(mediaType string, mediaID string, st
 			return b.stageCuratorAlbumsCollection(session, mediaID, storefront)
 		}, nil
 	case mediaTypeMusicVideo:
-		saveDir := strings.TrimSpace(Config.AlacSaveFolder)
-		if saveDir == "" {
-			saveDir = "AM-DL downloads"
-		}
 		return func(session *DownloadSession) error {
+			saveDir := strings.TrimSpace(session.Config.AlacSaveFolder)
+			if saveDir == "" {
+				saveDir = "AM-DL downloads"
+			}
 			return mvDownloader(session, mediaID, saveDir, b.currentAppleToken(), storefront, session.Config.MediaUserToken, nil, mvVariantURL, mvVariantKey, mvVariantTag)
 		}, nil
 	default:

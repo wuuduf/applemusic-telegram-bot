@@ -1,8 +1,12 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"strings"
+	"time"
+
+	"github.com/wuuduf/applemusic-telegram-bot/utils/task"
 )
 
 const maxIncompleteAlbumsListed = 10
@@ -12,9 +16,15 @@ const maxIncompleteAlbumsListed = 10
 type collectionDelivery struct {
 	Sent    int
 	Missing int
+	// NotOffered is the part of Missing that Apple does not offer in the
+	// requested format, so asking again would not help.
+	NotOffered int
 }
 
 func (d collectionDelivery) total() int { return d.Sent + d.Missing }
+
+// failed is the number of tracks that a new request may still deliver.
+func (d collectionDelivery) failed() int { return d.Missing - d.NotOffered }
 
 func (d collectionDelivery) sentAny() bool { return d.Sent > 0 }
 
@@ -40,15 +50,76 @@ func (s *DownloadSession) missingTracks() int {
 	return s.Counter.Error + s.Counter.Unavailable - s.SkippedVideos
 }
 
+// countUnavailable counts a track without a file to download. notOffered tells
+// that Apple said so, as opposed to a request that failed. A song that is not
+// out yet, or just came out, may still follow.
+func (s *DownloadSession) countUnavailable(track *task.Track, notOffered bool) {
+	s.Counter.Unavailable++
+	date := strings.TrimSpace(track.Resp.Attributes.ReleaseDate)
+	released, err := time.Parse(time.DateOnly, date)
+	if notOffered && date != "" && (err != nil || time.Since(released) > 48*time.Hour) {
+		s.NotOffered++
+	}
+}
+
 func (b *TelegramBot) notifyIncompleteCollection(chatID int64, replyToID int, delivery collectionDelivery) {
 	if !delivery.incomplete() {
 		return
 	}
-	text := fmt.Sprintf("未全部完成：成功 %d/%d 首，%d 首失败。可稍后重新发送链接补齐。", delivery.Sent, delivery.total(), delivery.Missing)
-	if b.getChatLanguage(chatID) == telegramLanguageEn {
-		text = fmt.Sprintf("Incomplete: %d of %d tracks succeeded, %d failed. Send the link again later to get the rest.", delivery.Sent, delivery.total(), delivery.Missing)
+	english := b.getChatLanguage(chatID) == telegramLanguageEn
+	text := fmt.Sprintf("未全部完成：成功 %d/%d 首", delivery.Sent, delivery.total())
+	if english {
+		text = fmt.Sprintf("Incomplete: %d of %d tracks succeeded", delivery.Sent, delivery.total())
+	}
+	if delivery.failed() > 0 {
+		if english {
+			text += fmt.Sprintf(", %d failed", delivery.failed())
+		} else {
+			text += fmt.Sprintf("，%d 首失败", delivery.failed())
+		}
+	}
+	if delivery.NotOffered > 0 {
+		if english {
+			text += fmt.Sprintf(", %d not available in this format", delivery.NotOffered)
+		} else {
+			text += fmt.Sprintf("，%d 首没有所选格式的可用版本", delivery.NotOffered)
+		}
+	}
+	switch {
+	case delivery.failed() > 0 && english:
+		text += ". Send the link again later to get the rest."
+	case delivery.failed() > 0:
+		text += "。可稍后重新发送链接补齐。"
+	case english:
+		text += "."
+	default:
+		text += "。"
 	}
 	_ = b.sendMessageWithReply(chatID, text, nil, replyToID)
+}
+
+const zipUploadAttempts = 3
+
+// sendBundleZip uploads a ZIP and stores its file_id for later requests,
+// unless it lacks tracks that a new download may still get. The files are
+// deleted after the task, so a failed upload is repeated here: later it would
+// take a complete download.
+func (b *TelegramBot) sendBundleZip(ctx context.Context, chatID int64, replyToID int, status *DownloadStatus, zipPath string, displayName string, cacheKey string, delivery collectionDelivery) error {
+	var receipt documentReceipt
+	err := b.sendWithRetry(ctx, status, "ZIP upload", zipUploadAttempts, func() error {
+		return b.sendDocumentWithReceipt(ctx, chatID, zipPath, displayName, replyToID, status, "", &receipt)
+	})
+	if err != nil {
+		return err
+	}
+	if delivery.failed() == 0 {
+		entry := CachedDocument{FileID: receipt.document.FileID, FileSize: receipt.document.FileSize}
+		if delivery.Missing > 0 {
+			entry.Sent, entry.Missing = delivery.Sent, delivery.Missing
+		}
+		b.storeCachedDocument(cacheKey, entry)
+	}
+	return nil
 }
 
 type albumCollectionDownloadResult struct {

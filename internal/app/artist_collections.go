@@ -298,8 +298,10 @@ func (b *TelegramBot) sendPreparedDownloadPaths(session *DownloadSession, chatID
 }
 
 func (b *TelegramBot) runArtistLPAlbumZipTransferWithContext(ctx context.Context, chatID int64, replyToID int, forceRefresh bool, settings ChatDownloadSettings, albumID string, storefront string, status *DownloadStatus, progress func(phase string, done, total int64)) (collectionDelivery, error) {
-	if !forceRefresh && b.trySendCachedBundleZip(ctx, chatID, mediaTypeAlbum, albumID, replyToID, settings) {
-		return collectionDelivery{Sent: 1}, nil
+	if !forceRefresh {
+		if delivery, sent := b.sendCachedBundleZip(ctx, chatID, mediaTypeAlbum, albumID, replyToID, settings); sent {
+			return delivery, nil
+		}
 	}
 
 	// The album is downloaded completely before it is zipped and sent, so
@@ -313,6 +315,7 @@ func (b *TelegramBot) runArtistLPAlbumZipTransferWithContext(ctx context.Context
 		primaryCount int
 		missing      int
 	)
+	defer func() { b.discardTaskWorkspace(session) }()
 	coreErr := func() error {
 		releaseCore, err := b.acquireDownloadCore(ctx, mediaTypeAlbum, albumID)
 		if err != nil {
@@ -322,6 +325,9 @@ func (b *TelegramBot) runArtistLPAlbumZipTransferWithContext(ctx context.Context
 
 		session, err = b.prepareTelegramDownloadSessionWithContext(ctx, false, forceRefresh, settings, mediaTypeAlbum, progress)
 		if err != nil {
+			return err
+		}
+		if err := b.openTaskWorkspace(session); err != nil {
 			return err
 		}
 		if status != nil {
@@ -357,34 +363,40 @@ func (b *TelegramBot) runArtistLPAlbumZipTransferWithContext(ctx context.Context
 	if status != nil {
 		status.Update("Zipping", 0, 0)
 	}
-	zipPath, displayName, err := createZipFromPaths(paths)
+	zipPath, displayName, err := b.createZipFromPaths(paths)
 	if err != nil {
 		return collectionDelivery{}, err
 	}
 	defer os.Remove(zipPath)
 
-	cacheKey := ""
-	if missing == 0 {
-		// A ZIP with missing tracks must not be served to later requests.
-		cacheKey = b.bundleZipCacheKey(mediaTypeAlbum, albumID, settings)
-	}
-	if err := b.sendDocumentFileWithContext(session.downloadContext(), chatID, zipPath, displayName, replyToID, status, cacheKey); err != nil {
+	delivery := collectionDelivery{Sent: primaryCount, Missing: missing, NotOffered: session.NotOffered}
+	cacheKey := b.bundleZipCacheKey(mediaTypeAlbum, albumID, settings)
+	if err := b.sendBundleZip(session.downloadContext(), chatID, replyToID, status, zipPath, displayName, cacheKey, delivery); err != nil {
 		sanitized := sanitizeTelegramError(err, b.token)
 		fmt.Printf("send artist LP ZIP error (album:%s): %s\n", albumID, sanitized)
 		appendRuntimeErrorLogf("send artist LP ZIP error (album:%s): %s", albumID, sanitized)
 		if zipSendFailureNeedsFallback(err) {
+			b.rememberOversizedZip(session.downloadContext(), mediaTypeAlbum, albumID, storefront, settings, zipPath)
 			if status != nil {
 				status.UpdateSync("ZIP exceeds Telegram limit or upload stalled, fallback to one-by-one transfer.", 0, 0)
 			}
 			sent := b.sendPreparedDownloadPaths(session, chatID, replyToID, status, settings, paths, primaryCount)
-			return collectionDelivery{Sent: sent, Missing: missing + primaryCount - sent}, nil
+			return collectionDelivery{Sent: sent, Missing: missing + primaryCount - sent, NotOffered: session.NotOffered}, nil
 		}
 		return collectionDelivery{}, err
 	}
-	return collectionDelivery{Sent: primaryCount, Missing: missing}, nil
+	return delivery, nil
 }
 
 func (b *TelegramBot) runArtistLPAlbumTransferWithContext(ctx context.Context, chatID int64, replyToID int, forceRefresh bool, settings ChatDownloadSettings, transferMode string, albumID string, storefront string, status *DownloadStatus, statusLabelPrefix string, progress func(phase string, done, total int64)) (collectionDelivery, error) {
+	request := &downloadRequest{mediaType: mediaTypeAlbum, mediaID: albumID, storefront: storefront, settings: settings, forceRefresh: forceRefresh}
+	transferMode, release, err := b.lockDelivery(ctx, request, transferMode, func() {
+		progress("Waiting for another task", 0, 0)
+	})
+	if err != nil {
+		return collectionDelivery{}, err
+	}
+	defer release()
 	switch transferMode {
 	case transferModeZip:
 		return b.runArtistLPAlbumZipTransferWithContext(ctx, chatID, replyToID, forceRefresh, settings, albumID, storefront, status, progress)

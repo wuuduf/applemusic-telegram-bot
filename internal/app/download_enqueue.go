@@ -291,7 +291,7 @@ func (b *TelegramBot) sendCachedSongAutoExtras(chatID int64, replyToID int, song
 			logWarnf("cached song extra animated skipped (%s): %v", songID, err)
 			return
 		}
-		if err := b.sendVideoFile(chatID, tmpPath, replyToID, "", nil, ""); err != nil {
+		if err := b.sendVideoFile(chatID, tmpPath, replyToID, "", nil); err != nil {
 			displayName := displayBase + "-animated-cover.mp4"
 			if docErr := b.sendDocumentFile(chatID, tmpPath, displayName, replyToID, nil, ""); docErr != nil {
 				logWarnf("send cached animated cover error (%s): %v; fallback: %v", songID, err, docErr)
@@ -454,7 +454,7 @@ func (b *TelegramBot) buildQueuedRequestRunner(req *downloadRequest) error {
 			req.fn = fn
 		}
 		req.run = func(bot *TelegramBot, ctx context.Context) error {
-			success := bot.runDownloadWithContextResult(ctx, req.chatID, req.fn, req.single, req.forceRefresh, req.replyToID, req.settings, req.transferMode, req.mediaType, req.mediaID, req.storefront)
+			success := bot.runDownloadRequest(ctx, req)
 			if req.releaseID != "" && !bot.isShuttingDown() {
 				// Shutdown keeps the request, which then ends in the next runtime.
 				bot.finishSubscriptionDownload(req, success, ctx.Err() != nil)

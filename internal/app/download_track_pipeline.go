@@ -147,7 +147,7 @@ func resolveTrackDownloadContextStage(session *DownloadSession, track *task.Trac
 	if track.WebM3u8 == "" && !needDlAacLc {
 		if session.DlAtmos {
 			fmt.Println("Unavailable")
-			session.Counter.Unavailable++
+			session.countUnavailable(track, true)
 			return nil, false
 		}
 		fmt.Println("Unavailable, trying to dl aac-lc")
@@ -179,7 +179,11 @@ func resolveTrackDownloadContextStage(session *DownloadSession, track *task.Trac
 			_, ctx.quality, err = extractMedia(session, track.M3u8, true)
 			if err != nil {
 				fmt.Println("Failed to extract quality from manifest.\n", err)
-				session.Counter.Error++
+				if errors.Is(err, errNoCodecFound) {
+					session.countUnavailable(track, true)
+				} else {
+					session.Counter.Error++
+				}
 				return nil, false
 			}
 		}
@@ -351,7 +355,7 @@ func downloadTrackMediaStage(ctx *trackDownloadContext) bool {
 		if _, err := runv3.RunWithContext(ctx.session.downloadContext(), ctx.track.ID, ctx.partialPath, ctx.token, ctx.mediaUserToken, false, "", ctx.session.ActiveProgress); err != nil {
 			fmt.Println("Failed to dl aac-lc:", err)
 			if errors.Is(err, runv3.ErrUnavailable) {
-				ctx.session.Counter.Unavailable++
+				ctx.session.countUnavailable(ctx.track, true)
 				return false
 			}
 			ctx.session.Counter.Error++
@@ -363,7 +367,7 @@ func downloadTrackMediaStage(ctx *trackDownloadContext) bool {
 	trackM3U8URL, _, err := extractMedia(ctx.session, ctx.track.M3u8, false)
 	if err != nil {
 		fmt.Println("⚠ Failed to extract info from manifest:", err)
-		ctx.session.Counter.Unavailable++
+		ctx.session.countUnavailable(ctx.track, errors.Is(err, errNoCodecFound))
 		return false
 	}
 	if err := runv2.RunWithContext(ctx.session.downloadContext(), ctx.track.ID, trackM3U8URL, ctx.partialPath, ctx.session.Config, ctx.session.ActiveProgress); err != nil {

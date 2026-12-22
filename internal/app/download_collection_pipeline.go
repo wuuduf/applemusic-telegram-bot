@@ -226,10 +226,18 @@ func downloadStaticCoverStage(cfg *structs.ConfigSet, session *DownloadSession, 
 		fmt.Println("Static cover download disabled by settings.")
 		return ""
 	}
+	if known := session.coverPaths[folderPath]; fileExistsRegular(known) {
+		return known // another song of this album fetched it
+	}
 	coverPath, err := writeCoverWithConfig(folderPath, "cover", artworkURL, cfg)
 	if err != nil {
 		fmt.Println("Failed to write cover.")
+		return coverPath
 	}
+	if session.coverPaths == nil {
+		session.coverPaths = make(map[string]string)
+	}
+	session.coverPaths[folderPath] = coverPath
 	return coverPath
 }
 
@@ -301,6 +309,9 @@ func prepareAnimatedArtworkStage(session *DownloadSession, folderPath string, sq
 	}
 	if squareSource == "" && tallSource == "" {
 		fmt.Println(unavailableMsg)
+		return
+	}
+	if session.animatedArtwork[folderPath] {
 		return
 	}
 	fmt.Println("Found Animation Artwork.")

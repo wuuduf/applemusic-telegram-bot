@@ -301,6 +301,11 @@ Permission order:
 
 ### Resources and cleanup
 
+Local files are not kept by default. A new download is needed when there is no usable `file_id`: the first request for a format or transfer method (one by one and ZIP are cached separately, because a ZIP can't be assembled from the `file_id`s of songs), a ZIP with tracks that failed to download, files that could not be sent, a forced refresh with `/rf`, and ZIPs from the Mini App. Files that older versions left in the save folders are no longer used. They are only removed when the size limit is exceeded, so delete them by hand if you don't need them.
+
+Tracks that Apple does not offer in the chosen format don't count as failed: such a ZIP is reused for 7 days, and the bot says each time how many tracks are missing. When two tasks want the same file at the same time, the second one waits and gets the `file_id`.
+
+- `telegram-keep-local-files` (default `false`): files are deleted from disk as soon as they are sent, also when a task fails or is canceled. The same link is then answered with the Telegram `file_id` instead of a new download. With `true` they stay in the save folders until the size limit below removes them
 - `telegram-download-max-gb`
 - `telegram-cleanup-interval-sec`
 - `telegram-cleanup-scan-interval-sec`

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	sharedstorage "github.com/wuuduf/applemusic-telegram-bot/internal/storage"
+	apputils "github.com/wuuduf/applemusic-telegram-bot/utils"
 )
 
 type telegramCleanupTracker struct {
@@ -40,6 +41,10 @@ type telegramCleanupTracker struct {
 	stopCh chan struct{}
 	wg     sync.WaitGroup
 }
+
+// stalePartialFileAge is how long an unfinished media file may go unmodified
+// before the scan treats it as abandoned.
+const stalePartialFileAge = 6 * time.Hour
 
 func newTelegramCleanupTracker(roots []sharedstorage.CleanupRoot, cacheFile string, maxBytes int64, interval time.Duration, scanEvery time.Duration, protectAge time.Duration) *telegramCleanupTracker {
 	return &telegramCleanupTracker{
@@ -356,6 +361,12 @@ func (t *telegramCleanupTracker) rebuildFromScan(now time.Time) {
 		}
 		scanRuns++
 		for _, entry := range entries {
+			if apputils.IsPartialPath(entry.path) && now.Sub(entry.modTime) > stalePartialFileAge {
+				// Left behind by a process that was killed mid-download.
+				if err := t.removeFile(entry.path); err == nil || os.IsNotExist(err) {
+					continue
+				}
+			}
 			entry.owner = string(root.Owner)
 			entry.mode = string(root.Mode)
 			files[entry.path] = entry

@@ -47,7 +47,12 @@ const (
 	// downloads may run. It bounds the segments held in memory when an early
 	// one is slow or being retried.
 	segmentWriteWindow = 32
+
+	songDownloadAttempts = 3
 )
+
+// songRetryDelay is multiplied by the number of the failed attempt.
+var songRetryDelay = time.Second
 
 // ErrUnavailable means Apple has no playable asset for the requested track.
 var ErrUnavailable = errors.New("Unavailable")
@@ -280,17 +285,36 @@ func extractKidBase64WithContext(ctx context.Context, b string, mvmode bool) (st
 	}
 	return kidbase64, urlBuilder.String(), uriPrefix, nil
 }
+
+// extsongWithContext downloads a whole song, starting over when the transfer
+// breaks off.
 func extsongWithContext(ctx context.Context, b string, progress ProgressFunc) (bytes.Buffer, error) {
-	resp, err := nethttp.GetWithContext(ctx, b)
+	for attempt := 1; ; attempt++ {
+		buffer, retry, err := extsongOnce(ctx, b, progress)
+		if err == nil || !retry || attempt == songDownloadAttempts || ctx.Err() != nil {
+			return buffer, err
+		}
+		fmt.Printf("Download interrupted, retrying (%d/%d): %v\n", attempt+1, songDownloadAttempts, err)
+		select {
+		case <-ctx.Done():
+			return bytes.Buffer{}, ctx.Err()
+		case <-time.After(time.Duration(attempt) * songRetryDelay):
+		}
+	}
+}
+
+func extsongOnce(ctx context.Context, b string, progress ProgressFunc) (_ bytes.Buffer, retry bool, _ error) {
+	resp, err := nethttp.GetStream(ctx, b)
 	var buffer bytes.Buffer
 	if err != nil {
 		fmt.Printf("下载文件失败: %v\n", err)
-		return buffer, fmt.Errorf("download media: %w", err)
+		return buffer, true, fmt.Errorf("download media: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		fmt.Printf("下载文件失败: %s\n", resp.Status)
-		return buffer, fmt.Errorf("download media: %s", resp.Status)
+		retry := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= http.StatusInternalServerError
+		return buffer, retry, fmt.Errorf("download media: %s", resp.Status)
 	}
 	if progress != nil {
 		pw := &progressWriter{
@@ -300,7 +324,7 @@ func extsongWithContext(ctx context.Context, b string, progress ProgressFunc) (b
 		}
 		if _, err := io.Copy(io.MultiWriter(&buffer, pw), resp.Body); err != nil {
 			fmt.Printf("读取下载流失败: %v\n", err)
-			return bytes.Buffer{}, fmt.Errorf("download media: %w", err)
+			return bytes.Buffer{}, true, fmt.Errorf("download media: %w", err)
 		}
 	} else {
 		bar := progressbar.NewOptions64(
@@ -323,10 +347,10 @@ func extsongWithContext(ctx context.Context, b string, progress ProgressFunc) (b
 		)
 		if _, err := io.Copy(io.MultiWriter(&buffer, bar), resp.Body); err != nil {
 			fmt.Printf("读取下载流失败: %v\n", err)
-			return bytes.Buffer{}, fmt.Errorf("download media: %w", err)
+			return bytes.Buffer{}, true, fmt.Errorf("download media: %w", err)
 		}
 	}
-	return buffer, nil
+	return buffer, false, nil
 }
 
 func Run(adamId string, trackpath string, authtoken string, mutoken string, mvmode bool, serverUrl string, progress ProgressFunc) (string, error) {
@@ -780,7 +804,8 @@ func ExtMvDataWithContext(ctx context.Context, keyAndUrls string, savePath strin
 	fmt.Println("\nDownloaded.")
 
 	result, err := cmdrunner.RunWithOptions(ctx, "mp4decrypt", []string{"--key", key, tempFile.Name(), filepath.Base(savePath)}, cmdrunner.RunOptions{
-		Dir: filepath.Dir(savePath), // 设置 mp4decrypt 的工作目录以解决中文路径错误
+		Long: true,
+		Dir:  filepath.Dir(savePath), // 设置 mp4decrypt 的工作目录以解决中文路径错误
 	})
 	if err != nil {
 		fmt.Printf("Decrypt failed: %v\n", err)

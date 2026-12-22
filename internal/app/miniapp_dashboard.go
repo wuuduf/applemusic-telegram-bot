@@ -53,6 +53,7 @@ func (app *miniApp) dashboard(request *http.Request, owner int64) (any, error) {
 	args := []any{start.Format(time.RFC3339), stats.AsOf.Format(time.RFC3339Nano)}
 	if stats.BotHistoryEnabled {
 		query += ` UNION ALL SELECT 'bot',date(at,'unixepoch'),CASE
+			WHEN json_extract(value,'$.success') AND json_extract(value,'$.partial') THEN 'partial'
 			WHEN json_extract(value,'$.success') THEN 'succeeded'
 			WHEN json_extract(value,'$.result') GLOB 'canceled*'
 				OR json_extract(value,'$.result') GLOB 'cancelled*' THEN 'cancelled'

@@ -74,6 +74,16 @@ func (b *TelegramBot) cacheKey(trackID, format string, compressed bool) string {
 	return fmt.Sprintf("%s|%s|%t", trackID, normalized, compressed)
 }
 
+// audioCacheKey is where entry is stored. AAC entries carry their type in the
+// key; those of older versions do not know it and keep the plain key.
+func (b *TelegramBot) audioCacheKey(trackID string, entry CachedAudio) string {
+	key := b.cacheKey(trackID, entry.Format, entry.Compressed)
+	if aacType := normalizeTelegramAACType(entry.AACType); aacType != "" && normalizeTelegramFormat(entry.Format) == telegramFormatAac {
+		key += "|" + aacType
+	}
+	return key
+}
+
 func (b *TelegramBot) bundleZipCacheKey(mediaType, mediaID string, settings ChatDownloadSettings) string {
 	return fmt.Sprintf("%s:%s|%s|zip", mediaType, mediaID, cacheProfileKey(settings))
 }
@@ -768,7 +778,7 @@ func (b *TelegramBot) storeCachedAudio(trackID string, entry CachedAudio) {
 	entry.AlbumName = strings.TrimSpace(entry.AlbumName)
 	entry.GenreNames = compactTelegramGenreNames(entry.GenreNames)
 	entry.Storefront = strings.TrimSpace(strings.ToLower(entry.Storefront))
-	cacheKey := b.cacheKey(trackID, entry.Format, entry.Compressed)
+	cacheKey := b.audioCacheKey(trackID, entry)
 	now := time.Now()
 	if existing, ok := b.cache[cacheKey]; ok {
 		switch {
@@ -789,7 +799,7 @@ func (b *TelegramBot) storeCachedAudio(trackID string, entry CachedAudio) {
 	b.requestCacheSave()
 }
 
-func (b *TelegramBot) deleteCachedAudio(trackID, format string, compressed bool) {
+func (b *TelegramBot) deleteCachedAudio(trackID string, entry CachedAudio) {
 	if trackID == "" {
 		return
 	}
@@ -798,7 +808,7 @@ func (b *TelegramBot) deleteCachedAudio(trackID, format string, compressed bool)
 	if b.cache == nil {
 		return
 	}
-	key := b.cacheKey(trackID, format, compressed)
+	key := b.audioCacheKey(trackID, entry)
 	delete(b.cache, key)
 	b.markCacheDirtyLocked(cacheKindAudio, key)
 	b.requestCacheSave()
@@ -939,7 +949,27 @@ func (b *TelegramBot) purgeTargetCaches(target *AppleURLTarget) int {
 	return removed
 }
 
-func (b *TelegramBot) getCachedAudio(trackID string, maxBytes int64, format string) (CachedAudio, bool) {
+// purgeSongDocuments drops the documents of songs that a refresh of their
+// album or playlist downloaded again: the ones the Mini App sent and song ZIPs.
+// Their audio entries are replaced by the upload.
+func (b *TelegramBot) purgeSongDocuments(trackIDs ...string) {
+	b.cacheMu.Lock()
+	defer b.cacheMu.Unlock()
+	removed := 0
+	for _, trackID := range trackIDs {
+		if trackID == "" {
+			continue
+		}
+		removed += deleteCacheEntriesWithPrefix(b.docCache, mediaTypeSong+":"+trackID+"|", func(key string) { b.markCacheDirtyLocked(cacheKindDocument, key) })
+	}
+	if removed > 0 {
+		b.requestCacheSave()
+	}
+}
+
+// getCachedAudio finds the best cached file of a track. An empty format means
+// any; aacType only matters for AAC.
+func (b *TelegramBot) getCachedAudio(trackID string, maxBytes int64, format string, aacType string) (CachedAudio, bool) {
 	if trackID == "" {
 		return CachedAudio{}, false
 	}
@@ -951,17 +981,23 @@ func (b *TelegramBot) getCachedAudio(trackID string, maxBytes int64, format stri
 	var candidates []CachedAudio
 	normalized := normalizeTelegramFormat(format)
 	if normalized != "" {
-		if entry, ok := b.cache[b.cacheKey(trackID, normalized, false)]; ok {
-			if entry.Format == "" {
-				entry.Format = normalized
+		lookup := func(aacType string) {
+			for _, compressed := range []bool{false, true} {
+				key := b.audioCacheKey(trackID, CachedAudio{Format: normalized, Compressed: compressed, AACType: aacType})
+				if entry, ok := b.cache[key]; ok {
+					if entry.Format == "" {
+						entry.Format = normalized
+					}
+					candidates = append(candidates, entry)
+				}
 			}
-			candidates = append(candidates, entry)
 		}
-		if entry, ok := b.cache[b.cacheKey(trackID, normalized, true)]; ok {
-			if entry.Format == "" {
-				entry.Format = normalized
-			}
-			candidates = append(candidates, entry)
+		aacType = normalizeTelegramAACType(aacType)
+		lookup(aacType)
+		if len(candidates) == 0 && normalized == telegramFormatAac && aacType == configuredAACType() {
+			// Older versions did not store the type; most of their AAC
+			// files were made with the configured default.
+			lookup("")
 		}
 	} else {
 		prefix := trackID + "|"

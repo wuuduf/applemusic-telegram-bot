@@ -34,6 +34,7 @@ type CachedAudio struct {
 	FileSize       int64     `json:"file_size"`
 	Compressed     bool      `json:"compressed"`
 	Format         string    `json:"format,omitempty"`
+	AACType        string    `json:"aac_type,omitempty"` // empty for entries of older versions
 	SizeBytes      int64     `json:"size_bytes,omitempty"`
 	BitrateKbps    float64   `json:"bitrate_kbps,omitempty"`
 	DurationMillis int64     `json:"duration_millis,omitempty"`
@@ -72,6 +73,7 @@ type DownloadSession struct {
 	DlSong              bool
 	ForceRedownload     bool
 	Counter             structs.Counter
+	SkippedVideos       int // music videos this setup cannot download; also in Counter.Error
 	OkDict              map[string][]int
 	LastDownloadedPaths []string
 	DownloadedMeta      map[string]AudioMeta
@@ -176,6 +178,7 @@ func (s *DownloadSession) resetState() {
 	s.DlSelect = false
 	s.DlSong = false
 	s.Counter = structs.Counter{}
+	s.SkippedVideos = 0
 	s.OkDict = make(map[string][]int)
 	s.clearDownloadState()
 }
@@ -206,6 +209,21 @@ func inferTelegramAudioFormatFromPath(path string, fallback string) string {
 		}
 		return defaultTelegramFormat
 	}
+}
+
+// cacheAACType is the AAC type that audio of the given format is cached under:
+// the one this session was asked for, so that the same request finds it again.
+// AAC sent in place of another format is always AAC-LC.
+func (s *DownloadSession) cacheAACType(format string) string {
+	if normalizeTelegramFormat(format) != telegramFormatAac {
+		return ""
+	}
+	if s != nil && s.DlAac {
+		if aacType := normalizeTelegramAACType(s.Config.AacType); aacType != "" {
+			return aacType
+		}
+	}
+	return defaultTelegramAACType
 }
 
 func (s *DownloadSession) recordDownloadedTrack(track *task.Track, format string) {
@@ -261,6 +279,17 @@ func (s *DownloadSession) getDownloadedMeta(path string) (AudioMeta, bool) {
 	defer s.downloadedMetaMu.Unlock()
 	meta, ok := s.DownloadedMeta[path]
 	return meta, ok
+}
+
+// downloadedTrackIDs lists the tracks of LastDownloadedPaths.
+func (s *DownloadSession) downloadedTrackIDs() []string {
+	ids := make([]string, 0, len(s.LastDownloadedPaths))
+	for _, path := range s.LastDownloadedPaths {
+		if meta, ok := s.getDownloadedMeta(path); ok {
+			ids = append(ids, meta.TrackID)
+		}
+	}
+	return ids
 }
 
 func (s *DownloadSession) clearDownloadState() {

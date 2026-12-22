@@ -2,10 +2,11 @@ package ampapi
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -101,17 +102,26 @@ func doJSONWithRetry(ctx context.Context, providedToken string, out any, reqFact
 		}
 
 		if resp.StatusCode == http.StatusOK {
-			defer resp.Body.Close()
-			if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+			// Decode only a complete body: a response that broke off is
+			// fetched again and must not leave half of it in out.
+			body, err := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if err == nil && !json.Valid(body) {
+				err = fmt.Errorf("apple music api returned incomplete or invalid JSON (%d bytes)", len(body))
+			}
+			if err == nil {
+				return json.Unmarshal(body, out)
+			}
+			if !shouldRetryError(ctx, err) || attempt == ampAPIMaxAttempts {
 				return err
 			}
-			return nil
+			if err := retrySleep(ctx, retryDelay(attempt, 0)); err != nil {
+				return err
+			}
+			continue
 		}
 
-		apiErr, err := newAPIError(resp)
-		if err != nil {
-			return err
-		}
+		apiErr := newAPIError(resp)
 
 		if apiErr.StatusCode == http.StatusUnauthorized && !refreshedToken {
 			// Re-scrape Apple only when the rejected token is the cached
@@ -145,18 +155,16 @@ func isCachedToken(token string) bool {
 	return appleMusicTokenCache.token == "" || appleMusicTokenCache.token == token
 }
 
-func newAPIError(resp *http.Response) (*APIError, error) {
+func newAPIError(resp *http.Response) *APIError {
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAPIErrorBodyBytes))
-	if err != nil {
-		return nil, err
-	}
+	// The status decides what happens next; the body is only for the message.
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxAPIErrorBodyBytes))
 	return &APIError{
 		StatusCode: resp.StatusCode,
 		Status:     resp.Status,
 		Body:       strings.TrimSpace(string(body)),
 		RetryAfter: parseRetryAfterHeader(resp.Header.Get("Retry-After")),
-	}, nil
+	}
 }
 
 func setAppleMusicHeaders(req *http.Request, token, mediaUserToken string) {
@@ -222,6 +230,8 @@ func shouldRetryStatus(code int) bool {
 	return code == http.StatusTooManyRequests || (code >= 500 && code <= 599)
 }
 
+// shouldRetryError treats every failed transfer (timeout, connection reset,
+// truncated body) as temporary, except a rejected TLS certificate.
 func shouldRetryError(ctx context.Context, err error) bool {
 	if err == nil {
 		return false
@@ -229,10 +239,8 @@ func shouldRetryError(ctx context.Context, err error) bool {
 	if ctx != nil && ctx.Err() != nil {
 		return false
 	}
-	if ne, ok := err.(net.Error); ok {
-		return ne.Timeout()
-	}
-	return true
+	var certErr *tls.CertificateVerificationError
+	return !errors.As(err, &certErr)
 }
 
 func appendPagedTrackResults(ctx context.Context, providedToken, next string, dst *[]TrackRespData) error {

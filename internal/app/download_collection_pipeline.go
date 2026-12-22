@@ -9,7 +9,9 @@ import (
 	"strings"
 
 	internalcli "github.com/wuuduf/applemusic-telegram-bot/internal/cli"
+	apputils "github.com/wuuduf/applemusic-telegram-bot/utils"
 	"github.com/wuuduf/applemusic-telegram-bot/utils/ampapi"
+	"github.com/wuuduf/applemusic-telegram-bot/utils/cmdrunner"
 	"github.com/wuuduf/applemusic-telegram-bot/utils/runv3"
 	"github.com/wuuduf/applemusic-telegram-bot/utils/safe"
 	"github.com/wuuduf/applemusic-telegram-bot/utils/structs"
@@ -322,7 +324,7 @@ func prepareAnimatedArtworkStage(session *DownloadSession, folderPath string, sq
 				squareReady = true
 			} else {
 				fmt.Println("Animation Artwork Square Downloading...")
-				if _, err := runExternalCommand(session.downloadContext(), session.Config.FFmpegPathOrDefault(), "-loglevel", "quiet", "-y", "-i", motionvideoURLSquare, "-c", "copy", squarePath); err != nil {
+				if err := writeFFmpegOutput(session.downloadContext(), session.Config.FFmpegPathOrDefault(), squarePath, "-loglevel", "quiet", "-y", "-i", motionvideoURLSquare, "-c", "copy"); err != nil {
 					fmt.Printf("animated artwork square dl err: %v\n", err)
 				} else {
 					fmt.Println("Animation Artwork Square Downloaded")
@@ -332,8 +334,10 @@ func prepareAnimatedArtworkStage(session *DownloadSession, folderPath string, sq
 		}
 	}
 
-	if cfg.EmbyAnimatedArtwork && squareReady {
-		if _, err := runExternalCommand(session.downloadContext(), session.Config.FFmpegPathOrDefault(), "-i", squarePath, "-vf", "scale=440:-1", "-r", "24", "-f", "gif", filepath.Join(folderPath, "folder.jpg")); err != nil {
+	embyArtworkPath := filepath.Join(folderPath, "folder.jpg")
+	embyArtworkExists, _ := fileExistsNonEmpty(embyArtworkPath)
+	if cfg.EmbyAnimatedArtwork && squareReady && !(embyArtworkExists && session.shouldReuseExistingFiles()) {
+		if err := writeFFmpegOutput(session.downloadContext(), session.Config.FFmpegPathOrDefault(), embyArtworkPath, "-y", "-i", squarePath, "-vf", "scale=440:-1", "-r", "24", "-f", "gif"); err != nil {
 			fmt.Printf("animated artwork square to gif err: %v\n", err)
 		}
 	}
@@ -362,7 +366,7 @@ func prepareAnimatedArtworkStage(session *DownloadSession, folderPath string, sq
 		return
 	}
 	fmt.Println("Animation Artwork Tall Downloading...")
-	if _, err := runExternalCommand(session.downloadContext(), session.Config.FFmpegPathOrDefault(), "-loglevel", "quiet", "-y", "-i", motionvideoURLTall, "-c", "copy", filepath.Join(folderPath, "tall_animated_artwork.mp4")); err != nil {
+	if err := writeFFmpegOutput(session.downloadContext(), session.Config.FFmpegPathOrDefault(), filepath.Join(folderPath, "tall_animated_artwork.mp4"), "-loglevel", "quiet", "-y", "-i", motionvideoURLTall, "-c", "copy"); err != nil {
 		fmt.Printf("animated artwork tall dl err: %v\n", err)
 	} else {
 		fmt.Println("Animation Artwork Tall Downloaded")
@@ -507,7 +511,9 @@ func downloadStationStreamStage(ctx *stationDownloadContext) error {
 		ctx.session.Counter.Error++
 		return err
 	}
-	if err := runv3.ExtMvDataWithContext(ctx.session.downloadContext(), keyAndURLs, trackPath); err != nil {
+	partialPath := apputils.NewPartialPath(trackPath)
+	defer os.Remove(partialPath)
+	if err := runv3.ExtMvDataWithContext(ctx.session.downloadContext(), keyAndURLs, partialPath); err != nil {
 		fmt.Println("Failed to download station stream.", err)
 		ctx.session.Counter.Error++
 		return err
@@ -526,8 +532,17 @@ func downloadStationStreamStage(ctx *stationDownloadContext) error {
 	if ctx.cfg.EmbedCover && strings.TrimSpace(ctx.station.CoverPath) != "" {
 		tags = append(tags, fmt.Sprintf("cover=%s", ctx.station.CoverPath))
 	}
-	if _, err := runMP4BoxWithTags(ctx.session.downloadContext(), tags, trackPath); err != nil {
+	if _, err := runMP4BoxWithTags(ctx.session.downloadContext(), tags, partialPath); err != nil {
 		fmt.Printf("Embed failed: %v\n", err)
+		if ctx.session.downloadContext().Err() != nil || cmdrunner.IsTimeout(err) {
+			// MP4Box was killed while it rewrote the file.
+			ctx.session.Counter.Error++
+			return err
+		}
+	}
+	if err := apputils.CommitPartialFile(partialPath, trackPath); err != nil {
+		ctx.session.Counter.Error++
+		return fmt.Errorf("failed to save station stream: %w", err)
 	}
 	recordStationStream()
 	ctx.session.Counter.Success++

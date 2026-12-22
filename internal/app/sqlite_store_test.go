@@ -43,7 +43,7 @@ func TestTelegramStoreCacheRoundTripWritesOnlyChanges(t *testing.T) {
 		t.Fatalf("dirty set should be empty after a flush, got %d", len(b.cacheDirty))
 	}
 
-	b.deleteCachedAudio("222", "flac", false)
+	b.deleteCachedAudio("222", CachedAudio{Format: "flac"})
 	if got := len(b.cacheDirty); got != 1 {
 		t.Fatalf("expected only the deleted entry to be dirty, got %d", got)
 	}

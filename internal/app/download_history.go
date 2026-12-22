@@ -25,6 +25,7 @@ type downloadHistoryEntry struct {
 	MediaID    string    `json:"media_id,omitempty"`
 	Result     string    `json:"result,omitempty"`
 	Success    bool      `json:"success"`
+	Partial    bool      `json:"partial,omitempty"` // sent, but with tracks missing
 	DurationMS int64     `json:"duration_ms,omitempty"`
 	At         time.Time `json:"at"`
 }

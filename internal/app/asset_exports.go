@@ -86,7 +86,7 @@ func (b *TelegramBot) saveAnimatedCoverWithContext(ctx context.Context, motionUR
 	if err != nil {
 		return err
 	}
-	result, err := runExternalCommand(ctx, ffmpegBinary(), "-loglevel", "error", "-y", "-i", videoURL, "-c", "copy", savePath)
+	result, err := runLongExternalCommand(ctx, ffmpegBinary(), "-loglevel", "error", "-y", "-i", videoURL, "-c", "copy", savePath)
 	if err != nil {
 		outText := strings.TrimSpace(result.Combined)
 		if outText == "" {
@@ -380,7 +380,7 @@ func (b *TelegramBot) handleAnimatedCoverOnlyWithContext(ctx context.Context, ch
 	tmpPath := tmp.Name()
 	_ = tmp.Close()
 	defer os.Remove(tmpPath)
-	result, err := runExternalCommand(ctx, ffmpegBinary(), "-loglevel", "error", "-y", "-i", videoURL, "-c", "copy", tmpPath)
+	result, err := runLongExternalCommand(ctx, ffmpegBinary(), "-loglevel", "error", "-y", "-i", videoURL, "-c", "copy", tmpPath)
 	if err != nil {
 		if isContextCancellationError(err) {
 			return

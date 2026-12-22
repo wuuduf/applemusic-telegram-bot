@@ -15,6 +15,7 @@ import (
 
 const (
 	defaultCommandTimeout = 120 * time.Second
+	longCommandTimeout    = 20 * time.Minute
 	minCommandTimeout     = 1 * time.Second
 	maxOutputPreviewLen   = 1024
 	// maxCapturedOutput bounds how much of each stream is kept in memory. The
@@ -28,9 +29,13 @@ var ErrCommandTimeout = errors.New("command timeout")
 
 type RunOptions struct {
 	Timeout time.Duration
-	Dir     string
-	Env     []string
-	Stdin   io.Reader
+	// Long marks work whose duration depends on the size of the media or on
+	// the network (muxing, converting, decrypting, HLS downloads). It gets a
+	// longer default timeout and is not repeated after running into it.
+	Long  bool
+	Dir   string
+	Env   []string
+	Stdin io.Reader
 }
 
 type Result struct {
@@ -194,21 +199,31 @@ func isRetryable(err error) bool {
 	return false
 }
 
+// DefaultTimeout is the limit for commands without one of their own.
 func DefaultTimeout() time.Duration {
+	if d, ok := timeoutFromEnv(); ok {
+		return d
+	}
+	return defaultCommandTimeout
+}
+
+// timeoutFromEnv reads AMDL_CMD_TIMEOUT (e.g. "10m") or AMDL_CMD_TIMEOUT_SEC,
+// which apply to every command.
+func timeoutFromEnv() (time.Duration, bool) {
 	if raw := strings.TrimSpace(os.Getenv("AMDL_CMD_TIMEOUT")); raw != "" {
 		if d, err := time.ParseDuration(raw); err == nil && d >= minCommandTimeout {
-			return d
+			return d, true
 		}
 	}
 	if raw := strings.TrimSpace(os.Getenv("AMDL_CMD_TIMEOUT_SEC")); raw != "" {
 		if sec, err := strconv.Atoi(raw); err == nil {
 			d := time.Duration(sec) * time.Second
 			if d >= minCommandTimeout {
-				return d
+				return d, true
 			}
 		}
 	}
-	return defaultCommandTimeout
+	return 0, false
 }
 
 func Run(name string, args ...string) (Result, error) {
@@ -250,7 +265,7 @@ func (r *Runner) RunWithOptions(ctx context.Context, name string, args []string,
 		}
 		// Do not retry if the parent context is already done, if this was the
 		// last attempt, or if the failure is not transient.
-		if attempt == attempts-1 || ctx.Err() != nil || !isRetryable(err) {
+		if attempt == attempts-1 || ctx.Err() != nil || !isRetryable(err) || (opts.Long && IsTimeout(err)) {
 			return result, err
 		}
 		wait := time.Duration(attempt+1) * backoff
@@ -266,14 +281,19 @@ func (r *Runner) RunWithOptions(ctx context.Context, name string, args []string,
 	return result, err
 }
 
-func (r *Runner) runOnce(ctx context.Context, name string, args []string, opts RunOptions) (Result, error) {
+func (r *Runner) timeoutFor(opts RunOptions) time.Duration {
 	timeout := opts.Timeout
 	if timeout <= 0 {
 		timeout = r.defaultTimeout
+		if _, configured := timeoutFromEnv(); opts.Long && !configured {
+			timeout = max(timeout, longCommandTimeout)
+		}
 	}
-	if timeout < minCommandTimeout {
-		timeout = minCommandTimeout
-	}
+	return max(timeout, minCommandTimeout)
+}
+
+func (r *Runner) runOnce(ctx context.Context, name string, args []string, opts RunOptions) (Result, error) {
+	timeout := r.timeoutFor(opts)
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 

@@ -4,8 +4,8 @@
 //
 // It opens two TCP listeners that mimic the wrapper byte-for-byte:
 //
-//	-m3u8-listen     defaults to :20020 (wrapper's get-m3u8 port)
-//	-decrypt-listen  defaults to :10020 (wrapper's decrypt port)
+//	-m3u8-listen     defaults to 127.0.0.1:20020 (wrapper's get-m3u8 port)
+//	-decrypt-listen  defaults to 127.0.0.1:10020 (wrapper's decrypt port)
 //
 // Each accepted connection is translated into the appropriate gRPC call(s)
 // against -manager (defaults to 127.0.0.1:8080).

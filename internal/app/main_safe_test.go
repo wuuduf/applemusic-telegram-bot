@@ -1734,10 +1734,10 @@ func TestSendAudioFileUsesActualFormatFromMeta(t *testing.T) {
 	if err := bot.sendAudioFile(session, 42, audioPath, 0, nil, telegramFormatAlac); err != nil {
 		t.Fatalf("sendAudioFile failed: %v", err)
 	}
-	if _, ok := bot.getCachedAudio("track-1", bot.maxFileBytes, telegramFormatAac); !ok {
+	if _, ok := bot.getCachedAudio("track-1", bot.maxFileBytes, telegramFormatAac, defaultTelegramAACType); !ok {
 		t.Fatalf("expected AAC cache entry")
 	}
-	if _, ok := bot.getCachedAudio("track-1", bot.maxFileBytes, telegramFormatAlac); ok {
+	if _, ok := bot.getCachedAudio("track-1", bot.maxFileBytes, telegramFormatAlac, ""); ok {
 		t.Fatalf("did not expect ALAC cache entry for AAC fallback output")
 	}
 }
@@ -1821,7 +1821,7 @@ func TestSendAudioFileIncludesEnhancedCaptionAndCachesMetadata(t *testing.T) {
 		t.Fatalf("expected genre line in caption, got %q", gotCaption)
 	}
 
-	entry, ok := bot.getCachedAudio("track-1", bot.maxFileBytes, telegramFormatAlac)
+	entry, ok := bot.getCachedAudio("track-1", bot.maxFileBytes, telegramFormatAlac, "")
 	if !ok {
 		t.Fatalf("expected cached audio entry")
 	}
@@ -1843,7 +1843,7 @@ func TestTelegramCacheLoadKeepsOldAudioEntryCompatibility(t *testing.T) {
 	bot := &TelegramBot{cacheFile: cachePath}
 	bot.loadCache()
 
-	entry, ok := bot.getCachedAudio("track-1", 0, telegramFormatAlac)
+	entry, ok := bot.getCachedAudio("track-1", 0, telegramFormatAlac, "")
 	if !ok {
 		t.Fatalf("expected cache entry to load")
 	}
@@ -1874,7 +1874,7 @@ func TestSendAudioByFileIDIncludesEnhancedCaptionFromCacheEntry(t *testing.T) {
 		client:       server.Client(),
 		maxFileBytes: 1024,
 	}
-	err := bot.sendAudioByFileID(42, CachedAudio{
+	err := bot.sendAudioByFileID(context.Background(), 42, CachedAudio{
 		FileID:         "audio-file",
 		FileSize:       123,
 		Format:         telegramFormatAlac,
@@ -2066,7 +2066,7 @@ func TestSendAudioByFileIDForwardsSongAudioToArchiveChat(t *testing.T) {
 		forwardEnabled: true,
 		maxFileBytes:   1024,
 	}
-	err := bot.sendAudioByFileID(42, CachedAudio{
+	err := bot.sendAudioByFileID(context.Background(), 42, CachedAudio{
 		FileID:         "cached-file",
 		FileSize:       123,
 		Format:         telegramFormatAlac,
@@ -2206,7 +2206,7 @@ func TestHandleMessageIngestsArchiveAudioIntoCache(t *testing.T) {
 		},
 	})
 
-	entry, ok := bot.getCachedAudio("track-1", 0, telegramFormatAlac)
+	entry, ok := bot.getCachedAudio("track-1", 0, telegramFormatAlac, "")
 	if !ok {
 		t.Fatalf("expected archive audio to be cached")
 	}

@@ -317,6 +317,15 @@ type TelegramBot struct {
 
 	shutdownCtx    context.Context
 	shutdownCancel context.CancelFunc
+
+	// apiReady is closed once the Bot API answered for the first time in this
+	// runtime; queued tasks do not start before that. Nil means ready.
+	apiReady     chan struct{}
+	apiReadyOnce sync.Once
+	// apiLost is set when the runtime ends because polling kept failing.
+	apiLost atomic.Bool
+	// lastPollAt is the time (Unix ns) polling started or last succeeded.
+	lastPollAt atomic.Int64
 }
 
 type PendingSelection struct {
@@ -389,6 +398,7 @@ type downloadRequest struct {
 	storefront   string
 	inflightKey  string
 	requestID    string
+	releaseID    string // set for downloads of a subscription release
 	fn           func(session *DownloadSession) error
 	run          func(*TelegramBot, context.Context) error
 }

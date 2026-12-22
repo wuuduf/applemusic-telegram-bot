@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -39,6 +40,22 @@ func parseTelegramRetryAfter(err error) (time.Duration, bool) {
 		return apiErr.retryAfter()
 	}
 	return retryAfterFromText(err.Error())
+}
+
+// isTelegramUnavailableError reports a failure of the connection or of the Bot
+// API server, as opposed to a request Telegram rejected.
+func isTelegramUnavailableError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	if isTelegramRateLimitError(err) || isRetryableUploadError(err) {
+		return true
+	}
+	if apiErr, ok := asTelegramAPIError(err); ok {
+		return apiErr.StatusCode >= http.StatusInternalServerError || apiErr.ErrorCode >= http.StatusInternalServerError
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr)
 }
 
 func isTelegramRateLimitError(err error) bool {

@@ -21,6 +21,9 @@ func writeCoverWithConfig(sanAlbumFolder, name string, url string, cfg *structs.
 	if cfg == nil {
 		cfg = &Config
 	}
+	if !strings.Contains(url, "://") {
+		return "", fmt.Errorf("no artwork url for %s", name)
+	}
 	originalUrl := url
 	var ext string
 	var covPath string

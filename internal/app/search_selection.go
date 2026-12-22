@@ -281,9 +281,11 @@ func (b *TelegramBot) handleMediaTransfer(chatID int64, messageID int, mode stri
 		}
 		b.enqueueCollectionDownload(chatID, mediaType, mediaID, pending.Storefront, replyToID, transferModeOneByOne, pending.ForceRefresh)
 	case transferModeZip:
+		sendCtx, cancelSend := b.cachedSendHandlerContext()
+		defer cancelSend()
 		allowCollectionZipCache := mediaType != mediaTypeArtistLPs && mediaType != mediaTypeCuratorLPs
 		if mediaType == mediaTypeSong {
-			if !pending.ForceRefresh && b.trySendCachedBundleZip(chatID, mediaType, mediaID, replyToID, settings) {
+			if !pending.ForceRefresh && b.trySendCachedBundleZip(sendCtx, chatID, mediaType, mediaID, replyToID, settings) {
 				_ = b.editMessageText(chatID, messageID, "Transfer mode: ZIP (cached).", nil)
 				return
 			}
@@ -295,7 +297,7 @@ func (b *TelegramBot) handleMediaTransfer(chatID int64, messageID int, mode stri
 			b.enqueueSongDownload(chatID, mediaID, pending.Storefront, replyToID, transferModeZip, pending.ForceRefresh)
 			return
 		}
-		if allowCollectionZipCache && !pending.ForceRefresh && b.trySendCachedBundleZip(chatID, mediaType, mediaID, replyToID, settings) {
+		if allowCollectionZipCache && !pending.ForceRefresh && b.trySendCachedBundleZip(sendCtx, chatID, mediaType, mediaID, replyToID, settings) {
 			_ = b.editMessageText(chatID, messageID, "Transfer mode: ZIP (cached).", nil)
 			return
 		}

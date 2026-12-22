@@ -83,7 +83,7 @@ test -e config.yaml || cp config.example.yaml config.yaml
 常用可选配置：
 
 - `storefront`：默认搜索区，例如 `us` / `jp`
-- `telegram-allowed-chat-ids`：允许使用 Bot 的 chat
+- `telegram-allowed-chat-ids`：允许使用 Bot 的 chat（留空 = 所有人）
 - `telegram-admin-user-ids`：管理员 user ID
 - `telegram-forward-chat-id`：归档群 chat ID
 - `telegram-proxy-url` / `telegram-no-proxy`：Telegram API 网络策略
@@ -258,6 +258,7 @@ https://music.apple.com/us/curator/100-best-albums/1702073195
 - `/sub artist <artist-url|artist-id>`：订阅艺人新专辑
 - `/sub list [enabled|paused]`：查看订阅
 - `/sub pause|resume|del <subscription_id>`：暂停、恢复或删除订阅
+  - 上次检查后发行的专辑都会在发行当天投递。投递失败会在 1、2、4、8、16 小时后重试。暂停期间发行的专辑不会补发。
 - `/subtemp [list|pending|ready|refreshed|artist <关键词>|album <关键词>]`：查看临时发行记录
 - `/subrefresh <temporary_release_id>`：正式刷新单个临时发行
 - `/subrefreshall`：刷新所有已到期临时发行

@@ -1,9 +1,8 @@
 package app
 
 import (
-	"context"
-	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -13,6 +12,10 @@ import (
 
 const (
 	telegramSubscriptionKindArtist = "artist"
+
+	// A failed delivery is repeated after 1, 2, 4, 8 and 16 hours.
+	maxSubscriptionDeliveryRetries = 5
+	subscriptionRetryBaseDelay     = time.Hour
 )
 
 type telegramSubscription struct {
@@ -27,6 +30,18 @@ type telegramSubscription struct {
 	LastCheckAt    time.Time `json:"last_check_at"`
 	LastSeenAlbum  string    `json:"last_seen_album,omitempty"`
 	Enabled        bool      `json:"enabled"`
+	// Albums released on or after Since (YYYY-MM-DD) are new unless their ID
+	// is in SeenAlbums. The slice is replaced, never changed in place.
+	Since      string   `json:"since,omitempty"`
+	SeenAlbums []string `json:"seen_albums,omitempty"`
+}
+
+// telegramReleaseDelivery is a release that has not reached a chat yet.
+type telegramReleaseDelivery struct {
+	ChatID   int64     `json:"chat_id"`
+	Queued   bool      `json:"queued,omitempty"`
+	Failures int       `json:"failures,omitempty"`
+	RetryAt  time.Time `json:"retry_at,omitzero"`
 }
 
 type telegramTemporaryRelease struct {
@@ -43,6 +58,8 @@ type telegramTemporaryRelease struct {
 	RefreshEligibleAt time.Time `json:"refresh_eligible_at,omitempty"`
 	Refreshed         bool      `json:"refreshed,omitempty"`
 	RefreshedAt       time.Time `json:"refreshed_at,omitempty"`
+	// Replaced, never changed in place, like SeenAlbums.
+	Deliveries []telegramReleaseDelivery `json:"deliveries,omitempty"`
 }
 
 type temporaryReleaseFilter string
@@ -198,9 +215,18 @@ func (b *TelegramBot) addArtistSubscription(chatID int64, userID int64, target *
 	if err != nil {
 		return telegramSubscription{}, apputils.SearchResultItem{}, false, err
 	}
-	latestAlbum, latestErr := b.fetchLatestArtistAlbum(storefront, artistID)
-	if latestErr != nil && !errors.Is(latestErr, errNoArtistAlbums) {
-		return telegramSubscription{}, apputils.SearchResultItem{}, false, latestErr
+	albums, _, err := apputils.FetchArtistAlbums(storefront, artistID, b.currentAppleToken(), 0, 0, b.searchLanguage())
+	if err != nil {
+		return telegramSubscription{}, apputils.SearchResultItem{}, false, err
+	}
+	now := time.Now()
+	today := now.UTC().Format(time.DateOnly)
+	latestAlbum := apputils.SearchResultItem{}
+	for _, album := range albums {
+		if date := albumReleaseDate(album); date != "" && date <= today {
+			latestAlbum = album
+			break
+		}
 	}
 
 	b.subscriptionMu.Lock()
@@ -222,10 +248,12 @@ func (b *TelegramBot) addArtistSubscription(chatID int64, userID int64, target *
 		Title:          strings.TrimSpace(artistName),
 		CreatedBy:      userID,
 		DeliveryChatID: chatID,
-		CreatedAt:      time.Now(),
+		CreatedAt:      now,
 		LastSeenAlbum:  strings.TrimSpace(latestAlbum.ID),
 		Enabled:        true,
+		Since:          today,
 	}
+	subscription.markReleasedOn(today, albums)
 	if b.subscriptions == nil {
 		b.subscriptions = make(map[string]telegramSubscription)
 	}
@@ -295,25 +323,13 @@ func (b *TelegramBot) setSubscriptionEnabled(subscriptionID string, enabled bool
 		return item, false, true
 	}
 	item.Enabled = enabled
+	if enabled {
+		// What came out during the pause is not delivered afterwards.
+		item.Since = time.Now().UTC().Format(time.DateOnly)
+	}
 	b.subscriptions[subscriptionID] = item
 	b.requestStateSave()
 	return item, true, true
-}
-
-func (b *TelegramBot) fetchLatestArtistAlbum(storefront, artistID string) (apputils.SearchResultItem, error) {
-	storefront = normalizeSubscriptionStorefront(storefront)
-	artistID = strings.TrimSpace(artistID)
-	if artistID == "" {
-		return apputils.SearchResultItem{}, fmt.Errorf("artist id is empty")
-	}
-	items, _, err := apputils.FetchArtistAlbums(storefront, artistID, b.currentAppleToken(), 1, 0, b.searchLanguage())
-	if err != nil {
-		return apputils.SearchResultItem{}, err
-	}
-	if len(items) == 0 {
-		return apputils.SearchResultItem{}, fmt.Errorf("%w for artist %s", errNoArtistAlbums, artistID)
-	}
-	return items[0], nil
 }
 
 func (b *TelegramBot) startSubscriptionWatcher() {
@@ -330,6 +346,9 @@ func (b *TelegramBot) startSubscriptionWatcher() {
 	go func() {
 		defer b.subscriptionWatcherWG.Done()
 		runWithRecovery("telegram subscription watcher", nil, func() {
+			if b.waitTelegramReady(b.shutdownContext()) != nil {
+				return
+			}
 			b.checkSubscriptionsOnce()
 			ticker := time.NewTicker(interval)
 			defer ticker.Stop()
@@ -379,124 +398,253 @@ func (b *TelegramBot) checkSubscriptionsOnce() {
 }
 
 func (b *TelegramBot) checkArtistSubscription(item telegramSubscription) {
-	latestAlbum, err := b.fetchLatestArtistAlbum(item.Storefront, item.TargetID)
-	b.subscriptionMu.Lock()
-	current, ok := b.subscriptions[item.ID]
-	if ok {
-		current.LastCheckAt = time.Now()
-		b.subscriptions[item.ID] = current
-	}
-	b.subscriptionMu.Unlock()
-	if !ok {
-		return
-	}
-	b.requestStateSave()
+	albums, _, err := apputils.FetchArtistAlbums(normalizeSubscriptionStorefront(item.Storefront), strings.TrimSpace(item.TargetID), b.currentAppleToken(), 0, 0, b.searchLanguage())
 	if err != nil {
-		if errors.Is(err, errNoArtistAlbums) {
-			return
-		}
 		logErrorf("subscription check failed id=%s artist=%s err=%v", item.ID, item.TargetID, err)
-		return
+	} else {
+		b.recordArtistAlbums(item.ID, albums, time.Now())
 	}
-	latestAlbumID := strings.TrimSpace(latestAlbum.ID)
-	if latestAlbumID == "" {
-		return
-	}
-
-	b.subscriptionMu.Lock()
-	current, ok = b.subscriptions[item.ID]
-	if !ok {
-		b.subscriptionMu.Unlock()
-		return
-	}
-	if strings.TrimSpace(current.LastSeenAlbum) == "" {
-		current.LastSeenAlbum = latestAlbumID
-		current.LastCheckAt = time.Now()
-		b.subscriptions[current.ID] = current
-		b.subscriptionMu.Unlock()
-		b.requestStateSave()
-		return
-	}
-	if strings.TrimSpace(current.LastSeenAlbum) == latestAlbumID {
-		b.subscriptionMu.Unlock()
-		return
-	}
-	b.subscriptionMu.Unlock()
-
-	if err := b.triggerSubscriptionTemporaryAlbum(current, latestAlbum); err != nil {
-		logErrorf("subscription trigger failed id=%s album=%s err=%v", current.ID, latestAlbumID, err)
-		return
-	}
-
-	b.subscriptionMu.Lock()
-	current, ok = b.subscriptions[item.ID]
-	if ok {
-		current.LastSeenAlbum = latestAlbumID
-		current.LastCheckAt = time.Now()
-		b.subscriptions[current.ID] = current
-	}
-	b.subscriptionMu.Unlock()
-	if ok {
-		b.requestStateSave()
-	}
+	b.deliverSubscriptionReleases(item.ID, time.Now())
 }
 
-func (b *TelegramBot) triggerSubscriptionTemporaryAlbum(item telegramSubscription, album apputils.SearchResultItem) error {
-	if b == nil {
-		return fmt.Errorf("telegram bot is nil")
+// recordArtistAlbums turns the albums that came out since the last check into
+// releases waiting for delivery.
+func (b *TelegramBot) recordArtistAlbums(subscriptionID string, albums []apputils.SearchResultItem, now time.Time) {
+	b.subscriptionMu.Lock()
+	subscription, ok := b.subscriptions[subscriptionID]
+	if !ok {
+		b.subscriptionMu.Unlock()
+		return
 	}
-	albumID := strings.TrimSpace(album.ID)
-	if albumID == "" {
-		return fmt.Errorf("album id is empty")
+	fresh := subscription.observeAlbums(albums, now)
+	subscription.LastCheckAt = now
+	b.subscriptions[subscriptionID] = subscription
+	b.subscriptionMu.Unlock()
+	for _, album := range fresh {
+		b.addTemporaryRelease(subscription, album, now)
 	}
+	b.requestStateSave()
+}
 
+// observeAlbums marks the released albums as seen and returns, oldest first,
+// those that were not seen before. Albums announced for a later date stay
+// unseen until that day.
+func (s *telegramSubscription) observeAlbums(albums []apputils.SearchResultItem, now time.Time) []apputils.SearchResultItem {
+	today := now.UTC().Format(time.DateOnly)
+	if s.Since == "" {
+		s.startFromLastSeenAlbum(albums, now)
+	}
+	// The slice is shared with snapshots of the subscription.
+	seen := slices.Clone(s.SeenAlbums)
+	fresh := []apputils.SearchResultItem{}
+	for _, album := range albums {
+		id, date := strings.TrimSpace(album.ID), albumReleaseDate(album)
+		if id == "" || date == "" || date > today || date < s.Since || slices.Contains(seen, id) {
+			continue
+		}
+		seen = append(seen, id)
+		fresh = append(fresh, album)
+	}
+	slices.SortStableFunc(fresh, func(a, b apputils.SearchResultItem) int {
+		return strings.Compare(albumReleaseDate(a), albumReleaseDate(b))
+	})
+	s.SeenAlbums = seen
+	if len(fresh) > 0 {
+		s.LastSeenAlbum = strings.TrimSpace(fresh[len(fresh)-1].ID)
+	}
+	return fresh
+}
+
+// startFromLastSeenAlbum sets Since and SeenAlbums for a subscription saved by
+// an older version, which only knew the newest album of its last check. Albums
+// released after that one count as new; when it is not listed anymore, the day
+// of the last check is the limit.
+func (s *telegramSubscription) startFromLastSeenAlbum(albums []apputils.SearchResultItem, now time.Time) {
+	checkedAt := s.LastCheckAt
+	if checkedAt.IsZero() {
+		checkedAt = s.CreatedAt
+	}
+	if checkedAt.IsZero() {
+		checkedAt = now
+	}
+	s.Since = checkedAt.UTC().Format(time.DateOnly)
+	lastSeen := strings.TrimSpace(s.LastSeenAlbum)
+	if lastSeen == "" {
+		return
+	}
+	for _, album := range albums {
+		if strings.TrimSpace(album.ID) != lastSeen {
+			continue
+		}
+		date := albumReleaseDate(album)
+		if date != "" && date < s.Since {
+			return
+		}
+		if date != "" && date <= now.UTC().Format(time.DateOnly) {
+			s.Since = date
+		}
+		break
+	}
+	s.markReleasedOn(s.Since, albums)
+}
+
+// markReleasedOn marks every album with that release date as seen.
+func (s *telegramSubscription) markReleasedOn(date string, albums []apputils.SearchResultItem) {
+	seen := slices.Clone(s.SeenAlbums)
+	for _, album := range albums {
+		if id := strings.TrimSpace(album.ID); id != "" && albumReleaseDate(album) == date && !slices.Contains(seen, id) {
+			seen = append(seen, id)
+		}
+	}
+	s.SeenAlbums = seen
+}
+
+// albumReleaseDate returns the release date as YYYY-MM-DD, or "" when Apple
+// did not give a full date.
+func albumReleaseDate(album apputils.SearchResultItem) string {
+	date := strings.TrimSpace(album.Detail)
+	if _, err := time.Parse(time.DateOnly, date); err != nil {
+		return ""
+	}
+	return date
+}
+
+// addTemporaryRelease registers a new album together with the chats that are to
+// receive it. A release that was already sent is left alone.
+func (b *TelegramBot) addTemporaryRelease(subscription telegramSubscription, album apputils.SearchResultItem, now time.Time) {
 	release := telegramTemporaryRelease{
 		ID:             b.nextTemporaryReleaseID(),
-		SubscriptionID: item.ID,
-		AlbumID:        albumID,
-		Storefront:     normalizeSubscriptionStorefront(item.Storefront),
+		SubscriptionID: subscription.ID,
+		AlbumID:        strings.TrimSpace(album.ID),
+		Storefront:     normalizeSubscriptionStorefront(subscription.Storefront),
 		Title:          strings.TrimSpace(album.Name),
-		ArtistName:     firstNonEmpty(strings.TrimSpace(album.Artist), item.Title),
-		DeliveryChatID: item.DeliveryChatID,
+		ArtistName:     firstNonEmpty(strings.TrimSpace(album.Artist), subscription.Title),
+		DeliveryChatID: subscription.DeliveryChatID,
 		ArchiveChatID:  b.forwardChatID,
-		DiscoveredAt:   time.Now(),
+		DiscoveredAt:   now,
 	}
 	b.subscriptionMu.Lock()
+	for _, existing := range b.temporaryReleases {
+		if existing.SubscriptionID != release.SubscriptionID || existing.AlbumID != release.AlbumID {
+			continue
+		}
+		if !existing.TemporarySentAt.IsZero() || len(existing.Deliveries) > 0 {
+			b.subscriptionMu.Unlock()
+			return
+		}
+		release.ID, release.DiscoveredAt = existing.ID, existing.DiscoveredAt
+	}
+	b.subscriptionMu.Unlock()
+
+	if release.DeliveryChatID != 0 {
+		release.Deliveries = append(release.Deliveries, telegramReleaseDelivery{ChatID: release.DeliveryChatID})
+	}
+	if release.ArchiveChatID != 0 && release.ArchiveChatID != release.DeliveryChatID && b.shouldDeliverTemporaryReleaseToArchive(release) {
+		release.Deliveries = append(release.Deliveries, telegramReleaseDelivery{ChatID: release.ArchiveChatID})
+	}
+	b.subscriptionMu.Lock()
+	defer b.subscriptionMu.Unlock()
+	if _, ok := b.subscriptions[subscription.ID]; !ok {
+		return
+	}
 	if b.temporaryReleases == nil {
 		b.temporaryReleases = make(map[string]telegramTemporaryRelease)
 	}
-	for _, existing := range b.temporaryReleases {
-		if existing.SubscriptionID == release.SubscriptionID && existing.AlbumID == release.AlbumID {
-			b.subscriptionMu.Unlock()
-			return nil
-		}
-	}
 	b.temporaryReleases[release.ID] = release
-	b.subscriptionMu.Unlock()
-	b.requestStateSave()
+}
 
-	queuedAny := false
-	if item.DeliveryChatID != 0 {
-		if b.enqueueSubscriptionAlbumDownload(item.DeliveryChatID, item, release) {
-			queuedAny = true
+// deliverSubscriptionReleases queues the downloads of a subscription that are
+// due: new releases and failed deliveries whose waiting time is over. What
+// cannot be queued now stays due for the next check.
+func (b *TelegramBot) deliverSubscriptionReleases(subscriptionID string, now time.Time) {
+	b.subscriptionMu.Lock()
+	subscription, ok := b.subscriptions[subscriptionID]
+	b.subscriptionMu.Unlock()
+	if !ok || !subscription.Enabled {
+		return
+	}
+	for _, release := range b.listTemporaryReleases() {
+		if release.SubscriptionID != subscriptionID {
+			continue
+		}
+		for _, delivery := range release.Deliveries {
+			if delivery.Queued || now.Before(delivery.RetryAt) || b.isShuttingDown() {
+				continue
+			}
+			b.enqueueSubscriptionAlbumDownload(delivery, subscription, release)
 		}
 	}
-	archiveChatID := b.forwardChatID
-	if archiveChatID != 0 && archiveChatID != item.DeliveryChatID && b.shouldDeliverTemporaryReleaseToArchive(release) {
-		archiveSubscription := item
-		archiveSubscription.DeliveryChatID = archiveChatID
-		if b.enqueueSubscriptionAlbumDownload(archiveChatID, archiveSubscription, release) {
-			queuedAny = true
+}
+
+// updateReleaseDelivery changes the delivery of a release to one chat; the
+// delivery is dropped when update returns false.
+func (b *TelegramBot) updateReleaseDelivery(releaseID string, chatID int64, update func(*telegramReleaseDelivery) bool) {
+	b.subscriptionMu.Lock()
+	defer b.subscriptionMu.Unlock()
+	release, ok := b.temporaryReleases[releaseID]
+	if !ok {
+		return
+	}
+	deliveries := make([]telegramReleaseDelivery, 0, len(release.Deliveries))
+	for _, delivery := range release.Deliveries {
+		if delivery.ChatID != chatID || update(&delivery) {
+			deliveries = append(deliveries, delivery)
 		}
 	}
-	if !queuedAny {
-		b.subscriptionMu.Lock()
-		delete(b.temporaryReleases, release.ID)
-		b.subscriptionMu.Unlock()
-		b.requestStateSave()
-		return fmt.Errorf("subscription album %s was not queued for any delivery target", albumID)
+	release.Deliveries = deliveries
+	b.temporaryReleases[releaseID] = release
+	b.requestStateSave()
+}
+
+// requeueLostReleaseDeliveries runs after a restart: a delivery whose request
+// did not survive it counts as failed, so that it is tried again.
+func (b *TelegramBot) requeueLostReleaseDeliveries() {
+	type target struct {
+		releaseID string
+		chatID    int64
 	}
-	return nil
+	b.requestStateMu.Lock()
+	tracked := make(map[target]bool)
+	for _, request := range b.activeRequests {
+		if request.ReleaseID != "" && !request.ForceRefresh {
+			tracked[target{request.ReleaseID, request.ChatID}] = true
+		}
+	}
+	b.requestStateMu.Unlock()
+	for _, release := range b.listTemporaryReleases() {
+		for _, delivery := range release.Deliveries {
+			if delivery.Queued && !tracked[target{release.ID, delivery.ChatID}] {
+				b.finishSubscriptionDownload(&downloadRequest{releaseID: release.ID, chatID: delivery.ChatID, mediaID: release.AlbumID}, false, false)
+			}
+		}
+	}
+}
+
+// finishSubscriptionDownload records how the queued download of a release
+// ended. A failed delivery is repeated later: albums often become playable
+// only some hours after they are listed.
+func (b *TelegramBot) finishSubscriptionDownload(req *downloadRequest, success bool, canceled bool) {
+	switch {
+	case success && req.forceRefresh:
+		b.markTemporaryReleaseRefreshed(req.releaseID)
+	case req.forceRefresh:
+	case success:
+		b.updateReleaseDelivery(req.releaseID, req.chatID, func(*telegramReleaseDelivery) bool { return false })
+		b.markTemporaryReleaseSent(req.releaseID)
+	case canceled:
+		b.updateReleaseDelivery(req.releaseID, req.chatID, func(*telegramReleaseDelivery) bool { return false })
+	default:
+		b.updateReleaseDelivery(req.releaseID, req.chatID, func(delivery *telegramReleaseDelivery) bool {
+			delivery.Queued = false
+			delivery.Failures++
+			if delivery.Failures > maxSubscriptionDeliveryRetries {
+				logErrorf("subscription release %s (album %s) given up for chat %d after %d attempts", req.releaseID, req.mediaID, req.chatID, delivery.Failures)
+				return false
+			}
+			delivery.RetryAt = time.Now().Add(subscriptionRetryBaseDelay << (delivery.Failures - 1))
+			return true
+		})
+	}
 }
 
 func (b *TelegramBot) shouldDeliverTemporaryReleaseToArchive(release telegramTemporaryRelease) bool {
@@ -535,7 +683,31 @@ func (b *TelegramBot) shouldDeliverTemporaryReleaseToArchive(release telegramTem
 	return canonical.ID == release.ID
 }
 
-func (b *TelegramBot) enqueueSubscriptionAlbumDownload(chatID int64, subscription telegramSubscription, release telegramTemporaryRelease) bool {
+func (b *TelegramBot) enqueueSubscriptionAlbumDownload(delivery telegramReleaseDelivery, subscription telegramSubscription, release telegramTemporaryRelease) bool {
+	// Mark it first: a worker may finish the task before enqueueing returns.
+	b.updateReleaseDelivery(release.ID, delivery.ChatID, func(delivery *telegramReleaseDelivery) bool {
+		delivery.Queued = true
+		return true
+	})
+	if !b.enqueueSubscriptionAlbum(delivery.ChatID, release, false) {
+		b.updateReleaseDelivery(release.ID, delivery.ChatID, func(delivery *telegramReleaseDelivery) bool {
+			delivery.Queued = false
+			return true
+		})
+		return false
+	}
+	artist, album := firstNonEmpty(subscription.Title, subscription.TargetID), firstNonEmpty(release.Title, release.AlbumID)
+	message := fmt.Sprintf("订阅命中：%s 发布了新专辑《%s》，已加入临时下载队列。", artist, album)
+	if delivery.Failures > 0 {
+		message = fmt.Sprintf("订阅重试：%s《%s》上次未能送达，正在重新下载（第 %d 次重试）。", artist, album, delivery.Failures)
+	}
+	_ = b.sendMessage(delivery.ChatID, message, nil)
+	return true
+}
+
+// enqueueSubscriptionAlbum queues the album of a release for one chat; refresh
+// downloads it anew instead of using cached files.
+func (b *TelegramBot) enqueueSubscriptionAlbum(chatID int64, release telegramTemporaryRelease, refresh bool) bool {
 	if b == nil || chatID == 0 {
 		return false
 	}
@@ -544,35 +716,22 @@ func (b *TelegramBot) enqueueSubscriptionAlbumDownload(chatID int64, subscriptio
 	if !b.acquireInflightDownload(inflightKey) {
 		return false
 	}
-	req := &downloadRequest{
+	if queued := b.enqueueTelegramTask(&downloadRequest{
 		chatID:       chatID,
-		replyToID:    0,
-		single:       false,
-		forceRefresh: false,
+		forceRefresh: refresh,
 		taskType:     telegramTaskDownload,
 		settings:     settings,
 		transferMode: transferModeOneByOne,
 		mediaType:    mediaTypeAlbum,
 		mediaID:      release.AlbumID,
 		storefront:   release.Storefront,
+		releaseID:    release.ID,
 		inflightKey:  inflightKey,
 		requestID:    b.nextRequestID(),
-	}
-	req.run = func(bot *TelegramBot, ctx context.Context) error {
-		success := bot.runDownloadWithContextResult(ctx, chatID, func(session *DownloadSession) error {
-			return botRipAlbum(session, release.AlbumID, bot.currentAppleToken(), release.Storefront, session.Config.MediaUserToken, "")
-		}, false, false, 0, settings, transferModeOneByOne, mediaTypeAlbum, release.AlbumID, release.Storefront)
-		if success {
-			bot.markTemporaryReleaseSent(release.ID)
-		}
-		return nil
-	}
-	if queued := b.enqueueTelegramTask(req); !queued {
+	}); !queued {
 		b.releaseInflightDownload(inflightKey)
 		return false
 	}
-	message := fmt.Sprintf("订阅命中：%s 发布了新专辑《%s》，已加入临时下载队列。", firstNonEmpty(subscription.Title, subscription.TargetID), firstNonEmpty(release.Title, release.AlbumID))
-	_ = b.sendMessage(chatID, message, nil)
 	return true
 }
 
@@ -886,39 +1045,7 @@ func temporaryReleaseMatchesFilter(status string, filter temporaryReleaseFilter)
 }
 
 func (b *TelegramBot) enqueueSubscriptionAlbumRefresh(chatID int64, subscription telegramSubscription, release telegramTemporaryRelease) bool {
-	if b == nil || chatID == 0 {
-		return false
-	}
-	settings := b.getChatSettings(chatID)
-	inflightKey := makeDownloadInflightKey(chatID, mediaTypeAlbum, release.AlbumID, release.Storefront, transferModeOneByOne, settings)
-	if !b.acquireInflightDownload(inflightKey) {
-		return false
-	}
-	req := &downloadRequest{
-		chatID:       chatID,
-		replyToID:    0,
-		single:       false,
-		forceRefresh: true,
-		taskType:     telegramTaskDownload,
-		settings:     settings,
-		transferMode: transferModeOneByOne,
-		mediaType:    mediaTypeAlbum,
-		mediaID:      release.AlbumID,
-		storefront:   release.Storefront,
-		inflightKey:  inflightKey,
-		requestID:    b.nextRequestID(),
-	}
-	req.run = func(bot *TelegramBot, ctx context.Context) error {
-		success := bot.runDownloadWithContextResult(ctx, chatID, func(session *DownloadSession) error {
-			return botRipAlbum(session, release.AlbumID, bot.currentAppleToken(), release.Storefront, session.Config.MediaUserToken, "")
-		}, false, true, 0, settings, transferModeOneByOne, mediaTypeAlbum, release.AlbumID, release.Storefront)
-		if success {
-			bot.markTemporaryReleaseRefreshed(release.ID)
-		}
-		return nil
-	}
-	if queued := b.enqueueTelegramTask(req); !queued {
-		b.releaseInflightDownload(inflightKey)
+	if !b.enqueueSubscriptionAlbum(chatID, release, true) {
 		return false
 	}
 	message := fmt.Sprintf("订阅刷新：%s《%s》已加入正式重新下载队列。", firstNonEmpty(subscription.Title, subscription.TargetID), firstNonEmpty(release.Title, release.AlbumID))

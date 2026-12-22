@@ -70,8 +70,8 @@ Flags:
 | Flag                | Default              | Notes                                                                       |
 | ------------------- | -------------------- | --------------------------------------------------------------------------- |
 | `-manager`          | `127.0.0.1:8080`     | Address of the wrapper-manager gRPC server.                                 |
-| `-m3u8-listen`      | `:20020`             | TCP listen address for the get-m3u8 shim.                                   |
-| `-decrypt-listen`   | `:10020`             | TCP listen address for the decrypt shim.                                    |
+| `-m3u8-listen`      | `127.0.0.1:20020`    | TCP listen address for the get-m3u8 shim.                                   |
+| `-decrypt-listen`   | `127.0.0.1:10020`    | TCP listen address for the decrypt shim.                                    |
 | `-wait-ready`       | `1m`                 | How long to poll `Status` for `Ready=true` on startup. Set to `0` to skip.  |
 
 ## Migrating the bot from `wrapper` to `wrapper-manager`

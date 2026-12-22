@@ -298,7 +298,20 @@ func (task *miniTask) finish(cancelled bool) {
 	}
 }
 
+// miniTaskRetention is how long finished tasks stay in the history.
+const miniTaskRetention = 180 * 24 * time.Hour
+
+func (app *miniApp) pruneTasks(now time.Time) error {
+	_, err := app.db.Exec(`DELETE FROM mini_tasks
+		WHERE status IN ('succeeded','partial','failed','cancelled','needs_confirmation')
+		AND julianday(json_extract(value,'$.created')) < julianday(?)`, now.Add(-miniTaskRetention).UTC().Format(time.RFC3339))
+	return err
+}
+
 func (app *miniApp) restore() {
+	if err := app.pruneTasks(time.Now()); err != nil {
+		appendRuntimeErrorLogf("Mini App history cleanup: %v", err)
+	}
 	if err := app.restoreTasks(); err != nil {
 		appendRuntimeErrorLogf("Mini App recovery: %v", err)
 	}
@@ -391,13 +404,23 @@ func (app *miniApp) execute(parent context.Context, owner int64, id string) erro
 	return err
 }
 
+func (options miniOptions) downloadSettings() ChatDownloadSettings {
+	return normalizeChatSettings(ChatDownloadSettings{Format: options.Format, EmbedLyrics: options.EmbedLyrics, EmbedCover: options.EmbedCover, EmbedInited: true, SettingsInited: true})
+}
+
+// miniDocumentKey is the cache key of a song sent as a document. The bot's own
+// song cache holds audio messages, whose file_id cannot be sent as a document.
+func miniDocumentKey(options miniOptions, songID string) string {
+	return fmt.Sprintf("%s:%s|%s|mini", mediaTypeSong, songID, cacheProfileKey(options.downloadSettings()))
+}
+
 func (app *miniApp) prepareSong(ctx context.Context, source miniSource, options miniOptions, id, dir string) (string, error) {
 	release, err := app.bot.acquireDownloadCore(ctx, mediaTypeSong, id)
 	if err != nil {
 		return "", err
 	}
 	defer release()
-	settings := normalizeChatSettings(ChatDownloadSettings{Format: options.Format, EmbedLyrics: options.EmbedLyrics, EmbedCover: options.EmbedCover, EmbedInited: true, SettingsInited: true})
+	settings := options.downloadSettings()
 	session, err := app.bot.prepareTelegramDownloadSessionWithContext(ctx, true, true, settings, mediaTypeSong, nil)
 	if err != nil {
 		return "", err
@@ -446,6 +469,21 @@ func (app *miniApp) process(ctx context.Context, owner int64, task *miniTask) er
 		if err := app.checkpoint(ctx, owner, task, "running"); err != nil {
 			return err
 		}
+		cacheKey := miniDocumentKey(task.Options, item.ID)
+		if !zipped {
+			if entry, ok := app.bot.getCachedDocument(cacheKey); ok {
+				err := app.deliver(ctx, owner, task, task.Items[index:index+1], func(receipt *documentReceipt) error {
+					return app.bot.sendDocumentByFileIDWithReceipt(ctx, owner, entry, 0, receipt)
+				})
+				if !errors.Is(err, errCachedFileGone) {
+					if err != nil {
+						return err
+					}
+					continue
+				}
+				app.bot.deleteCachedDocument(cacheKey)
+			}
+		}
 		dir := filepath.Join(workspace, item.ID)
 		if err := os.Mkdir(dir, 0700); err != nil {
 			return err
@@ -468,7 +506,7 @@ func (app *miniApp) process(ctx context.Context, owner int64, task *miniTask) er
 			item.Status = "prepared"
 			continue
 		}
-		if err := app.deliver(ctx, owner, task, task.Items[index:index+1], path, ""); err != nil {
+		if err := app.deliverFile(ctx, owner, task, task.Items[index:index+1], path, "", cacheKey); err != nil {
 			return err
 		}
 		_ = os.RemoveAll(dir)
@@ -480,7 +518,7 @@ func (app *miniApp) process(ctx context.Context, owner int64, task *miniTask) er
 		path, _, err := createZipFromPaths(paths)
 		if err == nil {
 			defer os.Remove(path)
-			return app.deliver(ctx, owner, task, task.Items, path, sanitizeFileBaseName(task.Album.Name)+".zip")
+			return app.deliverFile(ctx, owner, task, task.Items, path, sanitizeFileBaseName(task.Album.Name)+".zip", "")
 		}
 	}
 	for index := range task.Items {
@@ -491,7 +529,15 @@ func (app *miniApp) process(ctx context.Context, owner int64, task *miniTask) er
 	return nil
 }
 
-func (app *miniApp) deliver(ctx context.Context, owner int64, task *miniTask, items []miniItem, path, name string) error {
+func (app *miniApp) deliverFile(ctx context.Context, owner int64, task *miniTask, items []miniItem, path, name, cacheKey string) error {
+	return app.deliver(ctx, owner, task, items, func(receipt *documentReceipt) error {
+		return app.bot.sendDocumentWithReceipt(ctx, owner, path, name, 0, nil, cacheKey, receipt)
+	})
+}
+
+// deliver sends one message and records the outcome for items. It returns
+// errCachedFileGone, with the items back in progress, when send does.
+func (app *miniApp) deliver(ctx context.Context, owner int64, task *miniTask, items []miniItem, send func(*documentReceipt) error) error {
 	for index := range items {
 		items[index].Status = "delivering"
 	}
@@ -502,7 +548,13 @@ func (app *miniApp) deliver(ctx context.Context, owner int64, task *miniTask, it
 		return err
 	}
 	var receipt documentReceipt
-	err := app.bot.sendDocumentWithReceipt(ctx, owner, path, name, 0, nil, "", &receipt)
+	err := send(&receipt)
+	if errors.Is(err, errCachedFileGone) {
+		for index := range items {
+			items[index].Status = "running"
+		}
+		return errCachedFileGone
+	}
 	rejection, decoded := asTelegramAPIError(err)
 	rejected := decoded && rejection.Decoded && rejection.ErrorCode >= 400 && rejection.ErrorCode < 500
 	for index := range items {

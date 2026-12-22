@@ -23,6 +23,9 @@ type miniBotRecord struct {
 }
 
 func botHistoryStatus(entry downloadHistoryEntry) string {
+	if entry.Success && entry.Partial {
+		return "partial"
+	}
 	if entry.Success {
 		return "succeeded"
 	}

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	apputils "github.com/wuuduf/applemusic-telegram-bot/utils"
 	"github.com/wuuduf/applemusic-telegram-bot/utils/ampapi"
 	"github.com/wuuduf/applemusic-telegram-bot/utils/runv3"
 	"github.com/wuuduf/applemusic-telegram-bot/utils/structs"
@@ -273,9 +274,14 @@ func postProcessMusicVideoStage(ctx *musicVideoDownloadContext) error {
 	}
 
 	fmt.Printf("MV Remuxing...")
-	if _, err := runMP4BoxWithTags(ctx.session.downloadContext(), tags, "-quiet", "-add", ctx.videoPath, "-add", ctx.audioPath, "-keep-utc", "-new", ctx.outputPath); err != nil {
+	partialPath := apputils.NewPartialPath(ctx.outputPath)
+	defer os.Remove(partialPath)
+	if _, err := runMP4BoxWithTags(ctx.session.downloadContext(), tags, "-quiet", "-add", ctx.videoPath, "-add", ctx.audioPath, "-keep-utc", "-new", partialPath); err != nil {
 		fmt.Printf("MV mux failed: %v\n", err)
 		return err
+	}
+	if err := apputils.CommitPartialFile(partialPath, ctx.outputPath); err != nil {
+		return fmt.Errorf("failed to save MV: %w", err)
 	}
 	fmt.Printf("\rMV Remuxed.   \n")
 

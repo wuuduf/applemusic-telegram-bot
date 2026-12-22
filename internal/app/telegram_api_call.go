@@ -71,7 +71,7 @@ func (e *telegramAPIError) rateLimited() bool {
 // gateway failures, a response cut off mid-body, or a transient condition
 // named in the response.
 func (e *telegramAPIError) retryable() bool {
-	if e == nil {
+	if e == nil || e.invalidFileID() {
 		return false
 	}
 	if e.rateLimited() || e.hasCode(http.StatusBadGateway) {
@@ -81,6 +81,32 @@ func (e *telegramAPIError) retryable() bool {
 		return true
 	}
 	return containsRetryableHint(e.Body)
+}
+
+var invalidFileIDHints = []string{
+	"file identifier",
+	"file_id",
+	"file id",
+	"file_reference",
+	"file reference",
+	"type of file",
+	"file of type",
+	"media_empty",
+}
+
+// invalidFileID reports whether Telegram rejected the file_id itself. No
+// other failure says anything about whether the cached file still exists.
+func (e *telegramAPIError) invalidFileID() bool {
+	if !e.hasCode(http.StatusBadRequest) {
+		return false
+	}
+	lower := strings.ToLower(e.Body)
+	for _, hint := range invalidFileIDHints {
+		if strings.Contains(lower, hint) {
+			return true
+		}
+	}
+	return false
 }
 
 func asTelegramAPIError(err error) (*telegramAPIError, bool) {
@@ -111,6 +137,8 @@ var retryableErrorHints = []string{
 	"client.timeout exceeded",
 	"tls handshake timeout",
 	"connection reset by peer",
+	"connection refused",
+	"no such host",
 	"use of closed network connection",
 	"broken pipe",
 	"read/write on closed pipe",

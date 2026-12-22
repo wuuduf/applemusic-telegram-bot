@@ -6,8 +6,8 @@ ARG TARGETARCH
 WORKDIR /app
 RUN --mount=type=cache,target=/go/pkg/mod/ \
     --mount=type=bind,target=. \
-    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -o /bin/apple-music-dl . && \
-    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -o /bin/mp4decrypt-fallback ./cmd/mp4decrypt-fallback
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /bin/apple-music-dl . && \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /bin/mp4decrypt-fallback ./cmd/mp4decrypt-fallback
 
 # ✅ mp4decrypt 下载放在独立阶段，curl/unzip 不进入运行镜像：
 #   - amd64/x86_64: 使用 Bento4 官方二进制
@@ -33,12 +33,12 @@ RUN set -eux; \
       rm -f /tmp/bento4.zip; \
     fi
 
-FROM ubuntu:22.04
+FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive
 
 # ✅ 安装依赖：ffmpeg + ca证书 + MP4Box(gpac)
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends \
+RUN apt-get -o Acquire::Retries=5 update && \
+    apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
     ffmpeg \
     ca-certificates \
     gpac \
@@ -56,7 +56,9 @@ RUN if [ ! -x /usr/local/bin/mp4decrypt ]; then \
 #    宿主机上拥有 ./downloads 和 ./bot-runtime 的用户（`id -u` / `id -g`）。
 ARG APP_UID=1000
 ARG APP_GID=1000
-RUN groupadd --gid "${APP_GID}" app \
+# 基础镜像自带 UID/GID 1000 的 ubuntu 用户，先删掉；GID 已存在时（例如 macOS 的 20）直接沿用。
+RUN if getent passwd ubuntu >/dev/null; then userdel --remove ubuntu 2>/dev/null; fi \
+    && { getent group "${APP_GID}" >/dev/null || groupadd --gid "${APP_GID}" app; } \
     && useradd --uid "${APP_UID}" --gid "${APP_GID}" --no-create-home --home-dir /app --shell /usr/sbin/nologin app
 
 WORKDIR /app

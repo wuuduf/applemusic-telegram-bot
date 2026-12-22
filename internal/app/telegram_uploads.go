@@ -524,7 +524,7 @@ func (b *TelegramBot) sendAudioFile(session *DownloadSession, chatID int64, file
 	if hasMeta {
 		caption = formatTelegramAudioCaption(sizeBytes, bitrateKbps, format, meta)
 		if chatID == b.forwardChatID {
-			caption = appendArchiveAudioCaption(caption, meta.TrackID, format, meta.Storefront)
+			caption = appendArchiveAudioCaption(caption, meta.TrackID, format, session.cacheAACType(format), meta.Storefront)
 		}
 	}
 	if status != nil {
@@ -642,6 +642,7 @@ func (b *TelegramBot) sendAudioFile(session *DownloadSession, chatID int64, file
 			FileSize:       sent.Audio.FileSize,
 			Compressed:     compressed,
 			Format:         format,
+			AACType:        session.cacheAACType(format),
 			SizeBytes:      sizeBytes,
 			BitrateKbps:    bitrateKbps,
 			DurationMillis: durationMillis,
@@ -659,6 +660,7 @@ func (b *TelegramBot) sendAudioFile(session *DownloadSession, chatID int64, file
 			FileSize:       sent.Audio.FileSize,
 			Compressed:     compressed,
 			Format:         format,
+			AACType:        session.cacheAACType(format),
 			SizeBytes:      sizeBytes,
 			BitrateKbps:    bitrateKbps,
 			DurationMillis: durationMillis,
@@ -797,11 +799,17 @@ func (b *TelegramBot) sendDocumentWithReceipt(ctx context.Context, chatID int64,
 	return nil
 }
 
-func (b *TelegramBot) sendDocumentByFileID(chatID int64, entry CachedDocument, replyToID int) error {
+func (b *TelegramBot) sendDocumentByFileID(ctx context.Context, chatID int64, entry CachedDocument, replyToID int) error {
+	return b.sendDocumentByFileIDWithReceipt(ctx, chatID, entry, replyToID, nil)
+}
+
+// errCachedFileGone means Telegram does not know a cached file_id anymore.
+var errCachedFileGone = errors.New("cached Telegram file is gone")
+
+func (b *TelegramBot) sendDocumentByFileIDWithReceipt(ctx context.Context, chatID int64, entry CachedDocument, replyToID int, receipt *documentReceipt) error {
 	if entry.FileID == "" {
 		return fmt.Errorf("document file_id is empty")
 	}
-	ctx := b.operationContext()
 	if err := b.waitTelegramSend(ctx, chatID); err != nil {
 		return err
 	}
@@ -812,7 +820,18 @@ func (b *TelegramBot) sendDocumentByFileID(chatID int64, entry CachedDocument, r
 	if replyToID > 0 {
 		payload["reply_to_message_id"] = replyToID
 	}
-	_, err := callTelegramJSON[telegramNoResult](ctx, b, "sendDocument", payload, sendDocumentErrorText)
+	if receipt == nil {
+		receipt = &documentReceipt{}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	receipt.attempted = true
+	sent, err := callTelegramJSON[DocumentMessage](ctx, b, "sendDocument", payload, sendDocumentErrorText)
+	if apiErr, ok := asTelegramAPIError(err); ok && apiErr.invalidFileID() {
+		return fmt.Errorf("%w: %w", errCachedFileGone, err)
+	}
+	receipt.messageID = sent.MessageID
 	return err
 }
 
@@ -897,11 +916,10 @@ func (b *TelegramBot) sendVideoFileWithContext(ctx context.Context, chatID int64
 	return nil
 }
 
-func (b *TelegramBot) sendVideoByFileID(chatID int64, entry CachedVideo, replyToID int) error {
+func (b *TelegramBot) sendVideoByFileID(ctx context.Context, chatID int64, entry CachedVideo, replyToID int) error {
 	if entry.FileID == "" {
 		return fmt.Errorf("video file_id is empty")
 	}
-	ctx := b.operationContext()
 	if err := b.waitTelegramSend(ctx, chatID); err != nil {
 		return err
 	}
@@ -941,7 +959,7 @@ type DownloadStatus struct {
 func newDownloadStatus(bot *TelegramBot, chatID int64, replyToID int) (*DownloadStatus, error) {
 	messageID, err := bot.sendMessageWithReplyReturn(chatID, "Starting download...", nil, replyToID)
 	if err != nil {
-		if isTelegramRateLimitError(err) {
+		if isTelegramUnavailableError(err) {
 			logErrorf("telegram status create deferred chat=%d: %v; continuing without status message", chatID, err)
 			return newDisabledDownloadStatus(bot, chatID), nil
 		}
@@ -1417,7 +1435,7 @@ func runFlacCompress(ctx context.Context, srcPath, outPath string, sampleRate in
 		args = append(args, "-ac", strconv.Itoa(channels))
 	}
 	args = append(args, outPath)
-	outputResult, err := runExternalCommand(ctx, Config.FFmpegPath, args...)
+	outputResult, err := runLongExternalCommand(ctx, Config.FFmpegPath, args...)
 	if err != nil {
 		return fmt.Errorf("ffmpeg compress failed: %v: %s", err, strings.TrimSpace(outputResult.Combined))
 	}
@@ -1517,12 +1535,12 @@ func (b *TelegramBot) sendMessageWithReplyContext(ctx context.Context, chatID in
 	return sent.MessageID, nil
 }
 
-func (b *TelegramBot) sendAudioByFileID(chatID int64, entry CachedAudio, replyToID int, trackID string) error {
-	return b.sendAudioByFileIDWithOptions(chatID, entry, replyToID, trackID, true, true)
+func (b *TelegramBot) sendAudioByFileID(ctx context.Context, chatID int64, entry CachedAudio, replyToID int, trackID string) error {
+	return b.sendAudioByFileIDWithOptions(ctx, chatID, entry, replyToID, trackID, true, true)
 }
 
 func (b *TelegramBot) sendAudioByFileIDWithoutSongComment(chatID int64, entry CachedAudio, replyToID int, trackID string) error {
-	return b.sendAudioByFileIDWithOptions(chatID, entry, replyToID, trackID, false, false)
+	return b.sendAudioByFileIDWithOptions(b.operationContext(), chatID, entry, replyToID, trackID, false, false)
 }
 
 func cloneCachedAudioEntry(entry CachedAudio) CachedAudio {
@@ -1561,9 +1579,8 @@ func (b *TelegramBot) forwardSongAudioToArchiveAsync(sourceChatID int64, trackID
 	})
 }
 
-func (b *TelegramBot) sendAudioByFileIDWithOptions(chatID int64, entry CachedAudio, replyToID int, trackID string, enableSongComment bool, enableArchiveForward bool) error {
+func (b *TelegramBot) sendAudioByFileIDWithOptions(ctx context.Context, chatID int64, entry CachedAudio, replyToID int, trackID string, enableSongComment bool, enableArchiveForward bool) error {
 	entry = b.enrichCachedAudio(trackID, entry)
-	ctx := b.operationContext()
 	if err := b.waitTelegramSend(ctx, chatID); err != nil {
 		return err
 	}
@@ -1587,7 +1604,7 @@ func (b *TelegramBot) sendAudioByFileIDWithOptions(chatID int64, entry CachedAud
 		Format:         format,
 	})
 	if chatID == b.forwardChatID {
-		caption = appendArchiveAudioCaption(caption, trackID, format, entry.Storefront)
+		caption = appendArchiveAudioCaption(caption, trackID, format, entry.AACType, entry.Storefront)
 	}
 	payload := map[string]any{
 		"chat_id": chatID,

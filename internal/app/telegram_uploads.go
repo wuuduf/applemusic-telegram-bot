@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/http/httptrace"
 	"net/textproto"
 	"os"
 	"os/exec"
@@ -340,8 +341,17 @@ func (b *TelegramBot) sendDownloadedPathWithRetry(session *DownloadSession, chat
 		if status != nil {
 			status.Update("Audio upload failed, trying document fallback", 0, 0)
 		}
+		cacheKey := ""
+		if meta, ok := session.getDownloadedMeta(filePath); ok && meta.TrackID != "" && !isTelegramUnavailableError(audioErr) && !errors.Is(audioErr, errUploadStalled) {
+			// Telegram does not take this song as audio, so later requests
+			// get the document, too. After an outage they try audio again.
+			cacheKey = b.songDocumentCacheKey(meta.TrackID, settings)
+			if reason := strings.ToLower(audioErr.Error()); strings.Contains(reason, "not enough rights") || strings.Contains(reason, "forbidden") {
+				cacheKey += chatCacheKeySuffix(chatID) // only this chat refuses audio
+			}
+		}
 		docErr := b.sendWithRetry(uploadCtx, status, "Document upload", 1, func() error {
-			return b.sendDocumentFileWithContext(uploadCtx, chatID, filePath, filepath.Base(filePath), replyToID, status, "")
+			return b.sendDocumentFileWithContext(uploadCtx, chatID, filePath, filepath.Base(filePath), replyToID, status, cacheKey)
 		})
 		if docErr == nil {
 			finalErr = nil
@@ -406,7 +416,13 @@ func (b *TelegramBot) sendMusicVideoFile(session *DownloadSession, chatID int64,
 		status.Update("Uploading video", 0, 0)
 	}
 	caption := formatMVCaption(meta, info.Size())
-	if err := b.sendVideoFileWithContext(uploadCtx, chatID, filePath, replyToID, caption, status, videoCacheKey); err == nil {
+	if video, err := b.sendVideoFileWithContext(uploadCtx, chatID, filePath, replyToID, caption, status); err == nil {
+		b.storeCachedVideo(videoCacheKey, CachedVideo{
+			FileID:    video.FileID,
+			FileSize:  info.Size(),
+			Title:     strings.TrimSpace(meta.Title),
+			Performer: strings.TrimSpace(meta.Performer),
+		})
 		return nil
 	} else {
 		if videoCacheKey != "" {
@@ -436,6 +452,7 @@ func (b *TelegramBot) sendAudioFile(session *DownloadSession, chatID int64, file
 	if format == "" {
 		format = defaultTelegramFormat
 	}
+	requestedFormat := format
 	if hasMeta {
 		meta = b.enrichAudioMeta(meta)
 		if actual := normalizeTelegramFormat(meta.Format); actual != "" {
@@ -632,35 +649,15 @@ func (b *TelegramBot) sendAudioFile(session *DownloadSession, chatID int64, file
 	if err != nil {
 		return annotateFilePartsInvalidError(err, sizeBytes, b.maxFileBytes)
 	}
-	shouldCacheAudio := true
-	if session != nil {
-		shouldCacheAudio = session.Config.EmbedLrc && session.Config.EmbedCover
-	}
-	if shouldCacheAudio && hasMeta && meta.TrackID != "" && sent.Audio.FileID != "" {
-		b.storeCachedAudio(meta.TrackID, CachedAudio{
-			FileID:         sent.Audio.FileID,
-			FileSize:       sent.Audio.FileSize,
-			Compressed:     compressed,
-			Format:         format,
-			AACType:        session.cacheAACType(format),
-			SizeBytes:      sizeBytes,
-			BitrateKbps:    bitrateKbps,
-			DurationMillis: durationMillis,
-			Title:          meta.Title,
-			Performer:      meta.Performer,
-			AlbumName:      meta.AlbumName,
-			GenreNames:     append([]string(nil), meta.GenreNames...),
-			Storefront:     meta.Storefront,
-			CreatedAt:      time.Now(),
-		})
-	}
 	if hasMeta && meta.TrackID != "" && sent.Audio.FileID != "" {
-		b.forwardSongAudioToArchiveAsync(chatID, meta.TrackID, CachedAudio{
+		entry := CachedAudio{
 			FileID:         sent.Audio.FileID,
 			FileSize:       sent.Audio.FileSize,
 			Compressed:     compressed,
 			Format:         format,
 			AACType:        session.cacheAACType(format),
+			NoLyrics:       !session.Config.EmbedLrc,
+			NoCover:        !session.Config.EmbedCover,
 			SizeBytes:      sizeBytes,
 			BitrateKbps:    bitrateKbps,
 			DurationMillis: durationMillis,
@@ -670,7 +667,16 @@ func (b *TelegramBot) sendAudioFile(session *DownloadSession, chatID int64, file
 			GenreNames:     append([]string(nil), meta.GenreNames...),
 			Storefront:     meta.Storefront,
 			CreatedAt:      time.Now(),
-		})
+		}
+		b.storeCachedAudio(meta.TrackID, entry)
+		if requestedFormat == telegramFormatAlac && format == telegramFormatAac {
+			// Without a lossless version this is what the next ALAC request
+			// gets, too.
+			substitute := entry
+			substitute.RequestedFor = requestedFormat
+			b.storeCachedAudio(meta.TrackID, substitute)
+		}
+		b.forwardSongAudioToArchiveAsync(chatID, meta.TrackID, cloneCachedAudioEntry(entry))
 	}
 	if hasMeta {
 		b.maybeSendSongCommentAfterAudio(chatID, sent.MessageID, meta)
@@ -706,7 +712,19 @@ func (b *TelegramBot) sendDocumentFileWithContext(ctx context.Context, chatID in
 
 type documentReceipt struct {
 	attempted bool
+	written   bool // the complete file went out
 	messageID int
+	document  Document
+}
+
+// unanswered reports that Telegram may have the file although the upload ended
+// with err: the file went out completely, but no answer tells what became of it.
+func (r *documentReceipt) unanswered(err error) bool {
+	if err == nil || !r.written || errors.Is(err, errUploadStalled) {
+		return false
+	}
+	apiErr, answered := asTelegramAPIError(err)
+	return !answered || apiErr.StatusCode == http.StatusGatewayTimeout || apiErr.StatusCode == http.StatusOK && !apiErr.Decoded
 }
 
 func (b *TelegramBot) sendDocumentWithReceipt(ctx context.Context, chatID int64, filePath string, displayName string, replyToID int, status *DownloadStatus, cacheKey string, receipt *documentReceipt) error {
@@ -771,8 +789,13 @@ func (b *TelegramBot) sendDocumentWithReceipt(ctx context.Context, chatID int64,
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	var written atomic.Bool
 	if receipt != nil {
 		receipt.attempted = true
+		defer func() { receipt.written = written.Load() }()
+		req = req.WithContext(httptrace.WithClientTrace(reqCtx, &httptrace.ClientTrace{
+			WroteRequest: func(info httptrace.WroteRequestInfo) { written.Store(info.Err == nil) },
+		}))
 	}
 	resp, err := b.client.Do(req)
 	if err != nil {
@@ -788,7 +811,7 @@ func (b *TelegramBot) sendDocumentWithReceipt(ctx context.Context, chatID int64,
 		return annotateFilePartsInvalidError(err, info.Size(), b.maxFileBytes)
 	}
 	if receipt != nil {
-		receipt.messageID = sent.MessageID
+		receipt.messageID, receipt.document = sent.MessageID, sent.Document
 	}
 	if cacheKey != "" && sent.Document.FileID != "" {
 		b.storeCachedDocument(cacheKey, CachedDocument{
@@ -835,26 +858,27 @@ func (b *TelegramBot) sendDocumentByFileIDWithReceipt(ctx context.Context, chatI
 	return err
 }
 
-func (b *TelegramBot) sendVideoFile(chatID int64, filePath string, replyToID int, caption string, status *DownloadStatus, cacheKey string) error {
-	return b.sendVideoFileWithContext(b.operationContext(), chatID, filePath, replyToID, caption, status, cacheKey)
+func (b *TelegramBot) sendVideoFile(chatID int64, filePath string, replyToID int, caption string, status *DownloadStatus) error {
+	_, err := b.sendVideoFileWithContext(b.operationContext(), chatID, filePath, replyToID, caption, status)
+	return err
 }
 
-func (b *TelegramBot) sendVideoFileWithContext(ctx context.Context, chatID int64, filePath string, replyToID int, caption string, status *DownloadStatus, cacheKey string) error {
+func (b *TelegramBot) sendVideoFileWithContext(ctx context.Context, chatID int64, filePath string, replyToID int, caption string, status *DownloadStatus) (Video, error) {
 	if ctx == nil {
 		ctx = b.operationContext()
 	}
 	if err := b.waitTelegramSend(ctx, chatID); err != nil {
-		return err
+		return Video{}, err
 	}
 	info, err := os.Stat(filePath)
 	if err != nil {
-		return err
+		return Video{}, err
 	}
 	if info.Size() <= 0 {
-		return fmt.Errorf("video is empty: %s", filepath.Base(filePath))
+		return Video{}, fmt.Errorf("video is empty: %s", filepath.Base(filePath))
 	}
 	if info.Size() > b.maxFileBytes {
-		return fmt.Errorf("video exceeds Telegram limit (%dMB)", b.maxFileBytes/1024/1024)
+		return Video{}, fmt.Errorf("video exceeds Telegram limit (%dMB)", b.maxFileBytes/1024/1024)
 	}
 	if status != nil {
 		status.Update("Uploading video", 0, info.Size())
@@ -875,12 +899,12 @@ func (b *TelegramBot) sendVideoFileWithContext(ctx context.Context, chatID int64
 	}
 	contentType, prefix, suffix, err := buildMultipartSingleFileEnvelope(fields, "video", filepath.Base(filePath))
 	if err != nil {
-		return err
+		return Video{}, err
 	}
 	contentLength := int64(len(prefix)) + info.Size() + int64(len(suffix))
 	file, err := os.Open(filePath)
 	if err != nil {
-		return err
+		return Video{}, err
 	}
 	defer file.Close()
 	body := io.MultiReader(
@@ -890,30 +914,24 @@ func (b *TelegramBot) sendVideoFileWithContext(ctx context.Context, chatID int64
 	)
 	req, err := http.NewRequestWithContext(reqCtx, "POST", b.apiURL("sendVideo"), body)
 	if err != nil {
-		return err
+		return Video{}, err
 	}
 	req.ContentLength = contentLength
 	req.Header.Set("Content-Type", contentType)
 	resp, err := b.client.Do(req)
 	if err != nil {
 		if watchdogStalled() {
-			return fmt.Errorf("video %w: no progress for %s", errUploadStalled, uploadNoProgressTimeout)
+			return Video{}, fmt.Errorf("video %w: no progress for %s", errUploadStalled, uploadNoProgressTimeout)
 		}
-		return err
+		return Video{}, err
 	}
 	defer resp.Body.Close()
 	responseBody, _ := io.ReadAll(resp.Body)
 	sent, err := decodeTelegramResponse[VideoMessage](b, "sendVideo", resp.StatusCode, resp.Status, responseBody, sendVideoErrorText)
 	if err != nil {
-		return annotateFilePartsInvalidError(err, info.Size(), b.maxFileBytes)
+		return Video{}, annotateFilePartsInvalidError(err, info.Size(), b.maxFileBytes)
 	}
-	if cacheKey != "" && sent.Video.FileID != "" {
-		b.storeCachedVideo(cacheKey, CachedVideo{
-			FileID:   sent.Video.FileID,
-			FileSize: sent.Video.FileSize,
-		})
-	}
-	return nil
+	return sent.Video, nil
 }
 
 func (b *TelegramBot) sendVideoByFileID(ctx context.Context, chatID int64, entry CachedVideo, replyToID int) error {
@@ -926,6 +944,9 @@ func (b *TelegramBot) sendVideoByFileID(ctx context.Context, chatID int64, entry
 	payload := map[string]any{
 		"chat_id": chatID,
 		"video":   entry.FileID,
+	}
+	if entry.Title != "" || entry.Performer != "" {
+		payload["caption"] = formatMVCaption(AudioMeta{Title: entry.Title, Performer: entry.Performer}, entry.FileSize)
 	}
 	if replyToID > 0 {
 		payload["reply_to_message_id"] = replyToID
@@ -1361,7 +1382,7 @@ func makeTelegramThumb(ctx context.Context, coverPath string) (string, error) {
 }
 
 func (b *TelegramBot) compressFlacToSize(ctx context.Context, srcPath string, maxBytes int64) (string, error) {
-	outPath, err := makeTempFlacPath()
+	outPath, err := b.makeTempFlacPath()
 	if err != nil {
 		return "", err
 	}
@@ -1462,8 +1483,8 @@ func pickSampleRate(target float64) int {
 	return rates[len(rates)-1]
 }
 
-func makeTempFlacPath() (string, error) {
-	tmp, err := os.CreateTemp("", "amdl-*.flac")
+func (b *TelegramBot) makeTempFlacPath() (string, error) {
+	tmp, err := os.CreateTemp("", b.workspacePrefix()+"*.flac")
 	if err != nil {
 		return "", err
 	}

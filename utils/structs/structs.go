@@ -73,6 +73,7 @@ type ConfigSet struct {
 	TelegramSearchLanguage               string  `yaml:"telegram-search-language"`
 	TelegramMaxFileMB                    int     `yaml:"telegram-max-file-mb"`
 	TelegramDownloadFolder               string  `yaml:"telegram-download-folder"`
+	TelegramKeepLocalFiles               bool    `yaml:"telegram-keep-local-files"`
 	TelegramCacheFile                    string  `yaml:"telegram-cache-file"`
 	TelegramStateFile                    string  `yaml:"telegram-state-file"`
 	TelegramAPIURL                       string  `yaml:"telegram-api-url"`

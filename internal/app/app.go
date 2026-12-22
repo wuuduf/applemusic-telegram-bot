@@ -50,6 +50,7 @@ var (
 	errNoFilesDownloaded    = errors.New("no files were downloaded")
 	errTelegramSendDeferred = errors.New("telegram send deferred by limiter")
 	errUploadStalled        = errors.New("upload stalled")
+	errUploadUnconfirmed    = errors.New("upload not confirmed by Telegram")
 	errTelegramFileTooLarge = errors.New("file exceeds Telegram limit")
 )
 

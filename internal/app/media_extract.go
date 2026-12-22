@@ -180,6 +180,9 @@ func formatAvailability(available bool, quality string) string {
 	return quality
 }
 
+// errNoCodecFound means the song exists, but not in the requested format.
+var errNoCodecFound = errors.New("no codec found")
+
 func extractMedia(session *DownloadSession, b string, more_mode bool) (string, string, error) {
 	if session == nil {
 		return "", "", fmt.Errorf("download session is nil")
@@ -384,7 +387,7 @@ func extractMedia(session *DownloadSession, b string, more_mode bool) (string, s
 		}
 	}
 	if streamUrl == nil {
-		return "", "", errors.New("no codec found")
+		return "", "", errNoCodecFound
 	}
 	return streamUrl.String(), Quality, nil
 }

@@ -226,10 +226,19 @@ func downloadStaticCoverStage(cfg *structs.ConfigSet, session *DownloadSession, 
 		fmt.Println("Static cover download disabled by settings.")
 		return ""
 	}
+	if known := session.coverPaths[folderPath]; session.artworkSources[known] == artworkURL && fileExistsRegular(known) {
+		return known // another song of this album fetched it
+	}
 	coverPath, err := writeCoverWithConfig(folderPath, "cover", artworkURL, cfg)
 	if err != nil {
 		fmt.Println("Failed to write cover.")
+		return coverPath
 	}
+	if session.coverPaths == nil {
+		session.coverPaths = make(map[string]string)
+	}
+	session.coverPaths[folderPath] = coverPath
+	session.setArtworkSource(coverPath, artworkURL)
 	return coverPath
 }
 
@@ -303,9 +312,14 @@ func prepareAnimatedArtworkStage(session *DownloadSession, folderPath string, sq
 		fmt.Println(unavailableMsg)
 		return
 	}
+	key := animatedArtworkKey(folderPath, squareSource, tallSource)
+	if session.animatedArtwork[key] {
+		return
+	}
 	fmt.Println("Found Animation Artwork.")
 
 	squarePath := filepath.Join(folderPath, "square_animated_artwork.mp4")
+	reuseSquare := session.shouldReuseArtwork(squarePath, squareSource)
 	squareReady := false
 	if squareSource != "" {
 		motionvideoURLSquare, err := extractVideoWithPreferenceContext(session.downloadContext(), squareSource, *cfg, videoAspectSquare)
@@ -313,7 +327,7 @@ func prepareAnimatedArtworkStage(session *DownloadSession, folderPath string, sq
 			fmt.Println("no motion video square.\n", err)
 		} else {
 			exists := false
-			if session.shouldReuseExistingFiles() {
+			if reuseSquare {
 				exists, err = fileExistsNonEmpty(squarePath)
 				if err != nil {
 					fmt.Println("Failed to check if animated artwork square exists.")
@@ -336,13 +350,15 @@ func prepareAnimatedArtworkStage(session *DownloadSession, folderPath string, sq
 
 	embyArtworkPath := filepath.Join(folderPath, "folder.jpg")
 	embyArtworkExists, _ := fileExistsNonEmpty(embyArtworkPath)
-	if cfg.EmbyAnimatedArtwork && squareReady && !(embyArtworkExists && session.shouldReuseExistingFiles()) {
+	if cfg.EmbyAnimatedArtwork && squareReady && !(embyArtworkExists && reuseSquare) {
 		if err := writeFFmpegOutput(session.downloadContext(), session.Config.FFmpegPathOrDefault(), embyArtworkPath, "-y", "-i", squarePath, "-vf", "scale=440:-1", "-r", "24", "-f", "gif"); err != nil {
 			fmt.Printf("animated artwork square to gif err: %v\n", err)
 		}
 	}
 
 	if squareReady {
+		session.setArtworkSource(squarePath, squareSource)
+		session.markAnimatedArtworkLoaded(key)
 		return
 	}
 
@@ -354,23 +370,26 @@ func prepareAnimatedArtworkStage(session *DownloadSession, folderPath string, sq
 		fmt.Println("no motion video tall.\n", err)
 		return
 	}
+	tallPath := filepath.Join(folderPath, "tall_animated_artwork.mp4")
 	exists := false
-	if session.shouldReuseExistingFiles() {
-		exists, err = fileExistsNonEmpty(filepath.Join(folderPath, "tall_animated_artwork.mp4"))
+	if session.shouldReuseArtwork(tallPath, tallSource) {
+		exists, err = fileExistsNonEmpty(tallPath)
 		if err != nil {
 			fmt.Println("Failed to check if animated artwork tall exists.")
 		}
 	}
 	if exists {
 		fmt.Println("Animated artwork tall already exists locally.")
-		return
-	}
-	fmt.Println("Animation Artwork Tall Downloading...")
-	if err := writeFFmpegOutput(session.downloadContext(), session.Config.FFmpegPathOrDefault(), filepath.Join(folderPath, "tall_animated_artwork.mp4"), "-loglevel", "quiet", "-y", "-i", motionvideoURLTall, "-c", "copy"); err != nil {
-		fmt.Printf("animated artwork tall dl err: %v\n", err)
 	} else {
+		fmt.Println("Animation Artwork Tall Downloading...")
+		if err := writeFFmpegOutput(session.downloadContext(), session.Config.FFmpegPathOrDefault(), tallPath, "-loglevel", "quiet", "-y", "-i", motionvideoURLTall, "-c", "copy"); err != nil {
+			fmt.Printf("animated artwork tall dl err: %v\n", err)
+			return
+		}
 		fmt.Println("Animation Artwork Tall Downloaded")
 	}
+	session.setArtworkSource(tallPath, tallSource)
+	session.markAnimatedArtworkLoaded(key)
 }
 
 func downloadSelectedTracksStage(session *DownloadSession, tracks []task.Track, preID string, selected []int, token string, mediaUserToken string) {

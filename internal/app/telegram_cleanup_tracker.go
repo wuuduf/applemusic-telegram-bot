@@ -179,6 +179,22 @@ func (t *telegramCleanupTracker) RecordPaths(paths []string) {
 	}
 }
 
+// forget drops a deleted file, or everything under a deleted folder.
+func (t *telegramCleanupTracker) forget(path string) {
+	if t == nil {
+		return
+	}
+	path = filepath.Clean(path)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for name, entry := range t.files {
+		if isParentDir(path, name) {
+			t.total -= entry.size
+			delete(t.files, name)
+		}
+	}
+}
+
 // beginTask protects every file modified from now on until the returned
 // release func is called. Use it for tasks that download everything before
 // uploading (ZIP and bundle transfers), where quota cleanup could otherwise

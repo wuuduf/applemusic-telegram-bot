@@ -17,7 +17,7 @@ func TestCreateZipFromPathsBasic(t *testing.T) {
 	}
 	bPath := writeSizedFileForTest(t, subDir, "b.txt", 12)
 
-	zipPath, displayName, err := createZipFromPaths([]string{aPath, bPath})
+	zipPath, displayName, err := new(TelegramBot).createZipFromPaths([]string{aPath, bPath})
 	if err != nil {
 		t.Fatalf("create zip failed: %v", err)
 	}
@@ -52,7 +52,7 @@ func TestCreateZipFromPathsStoresPrecompressedMedia(t *testing.T) {
 	audioPath := writeSizedFileForTest(t, root, "01 Track.M4A", 64)
 	textPath := writeSizedFileForTest(t, root, "lyrics.lrc", 64)
 
-	zipPath, _, err := createZipFromPaths([]string{audioPath, textPath})
+	zipPath, _, err := new(TelegramBot).createZipFromPaths([]string{audioPath, textPath})
 	if err != nil {
 		t.Fatalf("create zip failed: %v", err)
 	}

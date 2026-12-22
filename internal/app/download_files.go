@@ -10,6 +10,7 @@ import (
 	"time"
 
 	sharedstorage "github.com/wuuduf/applemusic-telegram-bot/internal/storage"
+	"github.com/wuuduf/applemusic-telegram-bot/utils/task"
 )
 
 type downloadFileEntry struct {
@@ -55,6 +56,9 @@ func scanDownloadFolder(root string, cacheFile string) (int64, []downloadFileEnt
 	entries := []downloadFileEntry{}
 	protected := telegramPersistentFiles(cacheFile)
 	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if os.IsNotExist(err) && path != root {
+			return nil // a task deleted its files during the scan
+		}
 		if err != nil {
 			return err
 		}
@@ -82,15 +86,15 @@ func scanDownloadFolder(root string, cacheFile string) (int64, []downloadFileEnt
 	return totalSize, entries, nil
 }
 
-func createZipFromPaths(paths []string) (string, string, error) {
+func (b *TelegramBot) createZipFromPaths(paths []string) (string, string, error) {
 	if len(paths) == 0 {
 		return "", "", fmt.Errorf("no files to zip")
 	}
 	displayName := zipDisplayName(paths)
 	tmpDir := chooseZipTempDir(paths)
-	tmp, err := os.CreateTemp(tmpDir, "amdl-*.zip")
+	tmp, err := os.CreateTemp(tmpDir, b.workspacePrefix()+"*.zip")
 	if err != nil && tmpDir != "" {
-		tmp, err = os.CreateTemp("", "amdl-*.zip")
+		tmp, err = os.CreateTemp("", b.workspacePrefix()+"*.zip")
 	}
 	if err != nil {
 		return "", "", err
@@ -263,6 +267,39 @@ func fileExistsRegular(path string) bool {
 		return false
 	}
 	return !info.IsDir()
+}
+
+// trackExtraPaths prepares the files that go with a track whose audio needs no
+// download, as it is sent by its file_id: lyrics, cover and animated artwork.
+// They get the paths a download would give them.
+func (b *TelegramBot) trackExtraPaths(session *DownloadSession, track *task.Track, mediaType string, storefront string, settings ChatDownloadSettings) ([]string, error) {
+	if (mediaType != mediaTypeAlbum && mediaType != mediaTypeArtistSongs) || !hasSongAutoExtras(settings) {
+		return nil, nil
+	}
+	releaseCore, err := b.acquireDownloadCore(session.downloadContext(), mediaTypeSong, track.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseCore()
+	if mediaType == mediaTypeArtistSongs {
+		song, err := resolveSongMediaStage(session, track.ID, b.currentAppleToken(), storefront, session.Config.MediaUserToken)
+		if err != nil {
+			return nil, err
+		}
+		prepareSongWorkspaceStage(song)
+		track = &song.track
+	}
+	mediaPath := filepath.Join(track.SaveDir, track.ID+".mp4")
+	if track.Type != "music-videos" && settings.AutoLyrics {
+		ctx, ok := resolveTrackDownloadContextStage(session, track, b.currentAppleToken(), session.Config.MediaUserToken)
+		if ok {
+			mediaPath = ctx.trackPath
+			if ctx.cancelLocalizedLookups != nil {
+				ctx.cancelLocalizedLookups()
+			}
+		}
+	}
+	return b.augmentDownloadedPaths([]string{mediaPath}, settings)[1:], session.downloadContext().Err()
 }
 
 func (b *TelegramBot) augmentDownloadedPaths(paths []string, settings ChatDownloadSettings) []string {

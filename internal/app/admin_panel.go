@@ -29,8 +29,8 @@ func (b *TelegramBot) listCachedAudioItems() []cachedAudioItem {
 	items := make([]cachedAudioItem, 0, len(b.cache))
 	for key, entry := range b.cache {
 		parts := strings.Split(key, "|")
-		if len(parts) < 3 {
-			continue
+		if len(parts) < 3 || !entry.standard() {
+			continue // archive captions cannot describe these variants
 		}
 		items = append(items, cachedAudioItem{
 			Key:     key,

@@ -228,7 +228,7 @@ func (b *TelegramBot) exportArtistAssetsWithContext(ctx context.Context, chatID 
 
 	if transferMode == transferModeZip {
 		status.Update("Building ZIP", int64(len(assetPaths)), int64(len(assetPaths)))
-		zipPath, displayName, err := createZipFromPaths(assetPaths)
+		zipPath, displayName, err := b.createZipFromPaths(assetPaths)
 		if err != nil {
 			status.UpdateSync(fmt.Sprintf("Failed to build ZIP: %v", err), 0, 0)
 			return
@@ -264,7 +264,7 @@ func (b *TelegramBot) exportArtistAssetsWithContext(ctx context.Context, chatID 
 			ext := strings.ToLower(filepath.Ext(path))
 			var err error
 			if ext == ".mp4" {
-				err = b.sendVideoFileWithContext(ctx, chatID, path, replyToID, "", status, "")
+				_, err = b.sendVideoFileWithContext(ctx, chatID, path, replyToID, "", status)
 				if err != nil {
 					if isContextCancellationError(err) {
 						status.UpdateSync("Canceled.", 0, 0)
@@ -393,7 +393,7 @@ func (b *TelegramBot) handleAnimatedCoverOnlyWithContext(ctx context.Context, ch
 		return
 	}
 	displayName := sanitizeFileBaseName(info.DisplayName) + "-animated-cover.mp4"
-	if err := b.sendVideoFileWithContext(ctx, chatID, tmpPath, replyToID, "", nil, ""); err == nil {
+	if _, err := b.sendVideoFileWithContext(ctx, chatID, tmpPath, replyToID, "", nil); err == nil {
 		return
 	} else {
 		if isContextCancellationError(err) {
@@ -550,7 +550,7 @@ func (b *TelegramBot) exportAlbumLyricsWithSettingsAndContext(ctx context.Contex
 	}
 	status.Update("Preparing output", int64(len(lyricPaths)), int64(len(lyricPaths)+failedCount))
 	if transferMode == transferModeZip {
-		zipPath, displayName, err := createZipFromPaths(lyricPaths)
+		zipPath, displayName, err := b.createZipFromPaths(lyricPaths)
 		if err != nil {
 			status.UpdateSync(fmt.Sprintf("Failed to build ZIP: %v", err), 0, 0)
 			return

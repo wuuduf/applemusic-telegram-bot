@@ -54,8 +54,14 @@ const (
 // songRetryDelay is multiplied by the number of the failed attempt.
 var songRetryDelay = time.Second
 
-// ErrUnavailable means Apple has no playable asset for the requested track.
-var ErrUnavailable = errors.New("Unavailable")
+var (
+	// ErrUnavailable means Apple's answer has no playable asset for the
+	// requested track. That may be temporary, unless it is ErrNotOffered.
+	ErrUnavailable = errors.New("Unavailable")
+	// ErrNotOffered is the ErrUnavailable of a track that Apple lists with
+	// other assets only.
+	ErrNotOffered = fmt.Errorf("%w in this format", ErrUnavailable)
+)
 
 func (p *progressWriter) Write(b []byte) (int, error) {
 	n := len(b)
@@ -200,7 +206,20 @@ func GetWebplaybackWithContext(ctx context.Context, adamId string, authtoken str
 			continue
 		}
 	}
-	return "", "", "", ErrUnavailable
+	return "", "", "", obj.unavailable()
+}
+
+// unavailable tells why the response has no asset to play. A refused request
+// may come as HTTP 200, too, so only a track that is listed without the asset
+// counts as not offered.
+func (s *Songlist) unavailable() error {
+	if s.Status != 0 || s.FailureType != nil {
+		return fmt.Errorf("%w: status=%d failureType=%v message=%v", ErrUnavailable, s.Status, s.FailureType, s.CustomerMessage)
+	}
+	if len(s.List) == 0 || len(s.List[0].Assets) == 0 {
+		return ErrUnavailable
+	}
+	return ErrNotOffered
 }
 
 type Songlist struct {
@@ -212,7 +231,9 @@ type Songlist struct {
 			URL    string `json:"URL"`
 		} `json:"assets"`
 	} `json:"songList"`
-	Status int `json:"status"`
+	Status          int `json:"status"`
+	FailureType     any `json:"failureType"`
+	CustomerMessage any `json:"customerMessage"`
 }
 
 func extractKidBase64(b string, mvmode bool) (string, string, string, error) {
@@ -706,7 +727,8 @@ func ExtMvDataWithContext(ctx context.Context, keyAndUrls string, savePath strin
 	key := segments[0]
 	//fmt.Println(key)
 	urls := segments[1:]
-	tempFile, err := os.CreateTemp("", "enc_mv_data-*.mp4")
+	// Next to the result: the bot deletes that folder if it gets killed.
+	tempFile, err := os.CreateTemp(filepath.Dir(savePath), "enc_mv_data-*.mp4")
 	if err != nil {
 		fmt.Printf("创建文件失败：%v\n", err)
 		return err
@@ -803,7 +825,7 @@ func ExtMvDataWithContext(ctx context.Context, keyAndUrls string, savePath strin
 	}
 	fmt.Println("\nDownloaded.")
 
-	result, err := cmdrunner.RunWithOptions(ctx, "mp4decrypt", []string{"--key", key, tempFile.Name(), filepath.Base(savePath)}, cmdrunner.RunOptions{
+	result, err := cmdrunner.RunWithOptions(ctx, "mp4decrypt", []string{"--key", key, filepath.Base(tempFile.Name()), filepath.Base(savePath)}, cmdrunner.RunOptions{
 		Long: true,
 		Dir:  filepath.Dir(savePath), // 设置 mp4decrypt 的工作目录以解决中文路径错误
 	})

@@ -30,11 +30,15 @@ type AudioMeta struct {
 }
 
 type CachedAudio struct {
-	FileID         string    `json:"file_id"`
-	FileSize       int64     `json:"file_size"`
-	Compressed     bool      `json:"compressed"`
-	Format         string    `json:"format,omitempty"`
-	AACType        string    `json:"aac_type,omitempty"` // empty for entries of older versions
+	FileID     string `json:"file_id"`
+	FileSize   int64  `json:"file_size"`
+	Compressed bool   `json:"compressed"`
+	Format     string `json:"format,omitempty"`
+	AACType    string `json:"aac_type,omitempty"` // empty for entries of older versions
+	// Differences from what a request normally gets; part of the cache key.
+	NoLyrics       bool      `json:"no_lyrics,omitempty"`
+	NoCover        bool      `json:"no_cover,omitempty"`
+	RequestedFor   string    `json:"requested_for,omitempty"` // format asked for when it only exists as Format
 	SizeBytes      int64     `json:"size_bytes,omitempty"`
 	BitrateKbps    float64   `json:"bitrate_kbps,omitempty"`
 	DurationMillis int64     `json:"duration_millis,omitempty"`
@@ -48,14 +52,22 @@ type CachedAudio struct {
 }
 
 type CachedDocument struct {
-	FileID    string    `json:"file_id"`
-	FileSize  int64     `json:"file_size,omitempty"`
+	FileID   string `json:"file_id"`
+	FileSize int64  `json:"file_size,omitempty"`
+	// Sent and Missing are set for a ZIP that lacks tracks Apple does not
+	// offer in its format.
+	Sent    int `json:"sent,omitempty"`
+	Missing int `json:"missing,omitempty"`
+	// Content tells what an "oversized" note was made for.
+	Content   string    `json:"content,omitempty"`
 	UpdatedAt time.Time `json:"updated_at,omitempty"`
 }
 
 type CachedVideo struct {
 	FileID    string    `json:"file_id"`
 	FileSize  int64     `json:"file_size,omitempty"`
+	Title     string    `json:"title,omitempty"` // empty for entries of older versions
+	Performer string    `json:"performer,omitempty"`
 	UpdatedAt time.Time `json:"updated_at,omitempty"`
 }
 
@@ -74,11 +86,22 @@ type DownloadSession struct {
 	ForceRedownload     bool
 	Counter             structs.Counter
 	SkippedVideos       int // music videos this setup cannot download; also in Counter.Error
+	NotOffered          int // tracks Apple does not offer in this format; also in Counter.Unavailable
 	OkDict              map[string][]int
 	LastDownloadedPaths []string
 	DownloadedMeta      map[string]AudioMeta
 	ActiveProgress      func(phase string, done, total int64)
 	StaticCoverDownload bool
+
+	// workspace is the folder of this task; empty when files are kept.
+	workspace        string
+	releaseWorkspace func()
+
+	// Artwork that needs no second download. Albums with the same name share
+	// a folder and its file names, so the folder alone does not identify it.
+	coverPaths      map[string]string // cover file by folder
+	artworkSources  map[string]string // URL that an artwork file came from
+	animatedArtwork map[string]bool   // by animatedArtworkKey
 
 	downloadedMetaMu sync.Mutex
 
@@ -179,6 +202,7 @@ func (s *DownloadSession) resetState() {
 	s.DlSong = false
 	s.Counter = structs.Counter{}
 	s.SkippedVideos = 0
+	s.NotOffered = 0
 	s.OkDict = make(map[string][]int)
 	s.clearDownloadState()
 }
@@ -300,6 +324,39 @@ func (s *DownloadSession) clearDownloadState() {
 	s.downloadedMetaMu.Lock()
 	s.DownloadedMeta = make(map[string]AudioMeta)
 	s.downloadedMetaMu.Unlock()
+}
+
+// setArtworkSource notes which URL the artwork file at path came from.
+func (s *DownloadSession) setArtworkSource(path string, source string) {
+	if s.artworkSources == nil {
+		s.artworkSources = make(map[string]string)
+	}
+	s.artworkSources[path] = source
+}
+
+// shouldReuseArtwork is shouldReuseExistingFiles for an artwork file, which
+// this session may have written for another album with the same name.
+func (s *DownloadSession) shouldReuseArtwork(path string, source string) bool {
+	known, written := s.artworkSources[path]
+	return s.shouldReuseExistingFiles() && (!written || known == source)
+}
+
+// artworkID tells the artwork files of different albums at one path apart.
+func (s *DownloadSession) artworkID(path string) string {
+	return path + "\n" + s.artworkSources[path]
+}
+
+func animatedArtworkKey(folder string, squareSource string, tallSource string) string {
+	return folder + "\n" + squareSource + "\n" + tallSource
+}
+
+// markAnimatedArtworkLoaded keeps the animated artwork of an album from being
+// downloaded again for its next song.
+func (s *DownloadSession) markAnimatedArtworkLoaded(key string) {
+	if s.animatedArtwork == nil {
+		s.animatedArtwork = make(map[string]bool)
+	}
+	s.animatedArtwork[key] = true
 }
 
 func (s *DownloadSession) shouldDownloadStaticCover() bool {

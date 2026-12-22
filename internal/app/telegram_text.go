@@ -184,6 +184,8 @@ func (b *TelegramBot) localizeOutgoingText(chatID int64, text string) string {
 		return "发送方式：ZIP。"
 	case "Unknown transfer mode.":
 		return "未知的发送方式。"
+	case zipUnconfirmedText:
+		return "Telegram 没有确认收到 ZIP。请先查看聊天，确实没有收到再重新发送链接。"
 	}
 	if strings.HasPrefix(trimmed, "Usage: ") {
 		return "用法：" + strings.TrimPrefix(trimmed, "Usage: ")

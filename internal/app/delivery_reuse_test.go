@@ -598,3 +598,264 @@ func TestVideosSentByFileIDKeepTheirCaption(t *testing.T) {
 		t.Fatalf("captions = %q, want the same one three times", captions)
 	}
 }
+
+// Albums with the same name share a folder, but not their artwork.
+func TestSameNamedAlbumsKeepTheirOwnArtwork(t *testing.T) {
+	settings := ChatDownloadSettings{Format: telegramFormatAlac, EmbedInited: true, SettingsInited: true, AutoCover: true, AutoAnimated: true}
+	albums := map[string]string{"11": "blue", "12": "green", "13": "blue"}
+	for _, mode := range []string{transferModeOneByOne, transferModeZip} {
+		t.Run(mode, func(t *testing.T) {
+			env, motionDownloads := newExtrasEnv(t)
+			song := func(id string) string {
+				return fmt.Sprintf(`{"id":%q,"type":"songs","href":"/v1/catalog/us/songs/%s","attributes":{"name":"Song %s","artistName":"Artist","releaseDate":"2020-01-01"},"relationships":{"albums":{"data":[{"id":%q}]}}}`, id, id, id, albums[id])
+			}
+			env.serveApple(func(w http.ResponseWriter, r *http.Request) {
+				path := r.URL.Path
+				id := filepath.Base(path)
+				switch {
+				case strings.HasSuffix(path, ".jpg"):
+					_, _ = io.WriteString(w, path)
+				case strings.HasSuffix(path, "motion.m3u8"):
+					_, _ = io.WriteString(w, testMotionMaster)
+				case strings.HasSuffix(path, "/artists/55/songs"):
+					_, _ = io.WriteString(w, `{"data":[`+song("11")+`,`+song("12")+`,`+song("13")+`]}`)
+				case strings.Contains(path, "/albums"):
+					if id == "albums" { // of a song
+						id = albums[filepath.Base(filepath.Dir(path))]
+					}
+					_, _ = fmt.Fprintf(w, `{"data":[{"id":%q,"type":"albums","attributes":{"name":"Album","artistName":"Artist","releaseDate":"2020-01-01","trackCount":1,
+						"artwork":{"url":"https://img.test/%s/{w}x{h}.jpg"},"editorialVideo":{"motionDetailSquare":{"video":"https://video.test/%s/motion.m3u8"}}}}]}`, id, id, id)
+				case strings.Contains(path, "/songs/"):
+					_, _ = io.WriteString(w, `{"data":[`+song(id)+`]}`)
+				default:
+					http.NotFound(w, r)
+				}
+			})
+			ripSong := botRipSong
+			botRipSong = func(session *DownloadSession, id, token, storefront, userToken string) error {
+				if err := ripSong(session, id, token, storefront, userToken); err != nil {
+					return err
+				}
+				paths := session.LastDownloadedPaths
+				cover, err := os.ReadFile(findCoverFile(filepath.Dir(paths[len(paths)-1])))
+				if want := "/" + albums[id] + "/600x600.jpg"; err != nil || string(cover) != want {
+					t.Errorf("song %s gets cover %q, %v; want %q", id, cover, err, want)
+				}
+				return nil
+			}
+			bot := env.start().bot
+			download, err := bot.buildDownloadWorkerFn(mediaTypeArtistSongs, "55", "us", mode, "", "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bot.runDownloadWithContextResult(context.Background(), e2eChatID, download, false, false, 0, settings, mode, mediaTypeArtistSongs, "55", "us") {
+				t.Fatal("nothing was delivered")
+			}
+			if n := motionDownloads(); n != 2 {
+				t.Errorf("animated artwork downloaded %d times, want once per album", n)
+			}
+			if mode == transferModeZip {
+				return
+			}
+			calls, _, _ := env.telegram.snapshot()
+			covers := []string{}
+			for _, call := range calls {
+				if call.Method == "sendDocument" {
+					covers = append(covers, string(call.File))
+				}
+			}
+			if got := strings.Join(covers, ","); got != "/blue/600x600.jpg,/green/600x600.jpg" {
+				t.Errorf("covers sent = %q, want each one once", got)
+			}
+			if videos := env.telegram.sentFiles("sendVideo"); len(videos) != 2 {
+				t.Errorf("animated artwork sent %d times, want once per album", len(videos))
+			}
+		})
+	}
+}
+
+// Only a song that Apple lists without the format is missing for good. Any
+// other answer without a file may be temporary, so the ZIP is not reused.
+func TestRefusedPlaybackIsNotAMissingFormat(t *testing.T) {
+	for _, scenario := range []struct {
+		name, response string
+		notOffered     bool
+	}{
+		{"refused", `{"dialog":{"message":"Try again"},"failureType":"2002","customerMessage":"Try again","status":-1}`, false},
+		{"refused with a number", `{"failureType":2002,"songList":[{"assets":[{"flavor":"30:cbcp256"}]}]}`, false},
+		{"empty answer", `{}`, false},
+		{"no song", `{"songList":[],"status":0}`, false},
+		{"no assets", `{"songList":[{"assets":[]}],"status":0}`, false},
+		{"other formats only", `{"songList":[{"assets":[{"flavor":"30:cbcp256","URL":"https://apple.test/other"}]}],"status":0}`, true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			env := newE2EEnv(t, func() {
+				Config.MediaUserToken = strings.Repeat("u", 60)
+				Config.SongFileFormat = "{SongName}"
+			})
+			env.serveApple(func(w http.ResponseWriter, r *http.Request) {
+				if !strings.HasSuffix(r.URL.Path, "/webPlayback") {
+					http.NotFound(w, r)
+					return
+				}
+				_, _ = io.WriteString(w, scenario.response)
+			})
+			bot := env.start().bot
+			downloads := 0
+			request := albumZipRequest(e2eChatID, func(session *DownloadSession) error {
+				downloads++
+				if err := saveTracks(10, "11")(session); err != nil {
+					return err
+				}
+				track := &task.Track{ID: "12", Type: "songs", Name: "12", SaveDir: session.Config.AlacSaveFolder}
+				track.Resp.Attributes.ReleaseDate = "2020-01-01"
+				ripTrack(session, track, "token", session.Config.MediaUserToken)
+				return nil
+			})
+			request.settings = ChatDownloadSettings{Format: telegramFormatAac, AACType: "aac-lc", EmbedInited: true}
+			for range 2 {
+				if !bot.runDownloadRequest(context.Background(), request) {
+					t.Fatal("the ZIP was not delivered")
+				}
+			}
+			wantDownloads, wantNotice := 2, "Incomplete: 1 of 2 tracks succeeded, 1 failed. Send the link again later to get the rest."
+			if scenario.notOffered {
+				wantDownloads, wantNotice = 1, "Incomplete: 1 of 2 tracks succeeded, 1 not available in this format."
+			}
+			if downloads != wantDownloads {
+				t.Errorf("%d downloads for two requests, want %d", downloads, wantDownloads)
+			}
+			calls, _, _ := env.telegram.snapshot()
+			notices := 0
+			for _, call := range calls {
+				if text := call.Fields["text"]; strings.HasPrefix(text, "Incomplete") {
+					notices++
+					if text != wantNotice {
+						t.Errorf("notice = %q, want %q", text, wantNotice)
+					}
+				}
+			}
+			if notices != 2 {
+				t.Errorf("%d notices, want 2", notices)
+			}
+		})
+	}
+}
+
+// loseAnswer lets Telegram receive the first n calls of method completely. It
+// then answers with code, or closes the connection when code is 0.
+func (f *fakeTelegram) loseAnswer(method string, n int32, code int) {
+	var lost atomic.Int32
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.fail = func(call fakeTelegramCall) (int, string) {
+		if call.Method != method || lost.Add(1) > n {
+			return 0, ""
+		}
+		time.Sleep(10 * time.Millisecond) // the send limiter would skip the next status update
+		if code == 0 {
+			panic(http.ErrAbortHandler)
+		}
+		return code, http.StatusText(code)
+	}
+}
+
+// A ZIP that may have arrived is not uploaded again.
+func TestUnconfirmedZipIsSentOnce(t *testing.T) {
+	for name, code := range map[string]int{"connection closed": 0, "gateway timeout": http.StatusGatewayTimeout} {
+		t.Run(name, func(t *testing.T) {
+			env := newE2EEnv(t, nil)
+			bot := env.start().bot
+			env.telegram.loseAnswer("sendDocument", 99, code)
+			if bot.runDownloadRequest(context.Background(), albumZipRequest(e2eChatID, saveTracks(10, "11", "12"))) {
+				t.Fatal("reported as delivered")
+			}
+			if sent := env.telegram.sentFiles("sendDocument", "sendAudio"); len(sent) != 1 {
+				t.Fatalf("sent %v, want the ZIP once", sent)
+			}
+			calls, _, _ := env.telegram.snapshot()
+			if texts := describeCalls(calls); !strings.Contains(texts, zipUnconfirmedText) {
+				t.Errorf("the chat is not told what to do:\n%s", texts)
+			}
+			if history := bot.history.Entries(e2eChatID); len(history) != 1 || history[0].Success || !strings.HasPrefix(history[0].Result, "zip-unconfirmed") {
+				t.Errorf("history = %+v", history)
+			}
+		})
+	}
+}
+
+func TestUnconfirmedAlbumDoesNotStopTheOthers(t *testing.T) {
+	env := newE2EEnv(t, nil)
+	env.serveApple(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.URL.Path, "/artists/55/") {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, `{"data":[{"id":"1","type":"albums","attributes":{"name":"First"}},{"id":"2","type":"albums","attributes":{"name":"Second"}}]}`)
+	})
+	previous := botRipAlbum
+	t.Cleanup(func() { botRipAlbum = previous })
+	botRipAlbum = func(session *DownloadSession, id, _, _, _, _ string) error { return saveTracks(10, id)(session) }
+	bot := env.start().bot
+	env.telegram.loseAnswer("sendDocument", 1, 0)
+	if !bot.runDownloadWithContextResult(context.Background(), e2eChatID, nil, false, false, 0, embeddedAlac, transferModeZip, mediaTypeArtistLPs, "55", "us") {
+		t.Fatal("the second album was not delivered")
+	}
+	if sent := env.telegram.sentFiles("sendDocument"); len(sent) != 2 {
+		t.Fatalf("sent %v, want each album once", sent)
+	}
+	calls, _, _ := env.telegram.snapshot()
+	if texts := describeCalls(calls); !strings.Contains(texts, `success=1/2, failed=1.\nNot confirmed by Telegram, check the chat before you send the link again (1):\nFirst`) {
+		t.Fatalf("the summary does not name the album:\n%s", texts)
+	} else if !strings.Contains(texts, "failed: upload not confirmed") || strings.Contains(texts, e2eBotToken) {
+		t.Fatalf("want the reason without the bot token:\n%s", texts)
+	}
+}
+
+// An upload that breaks off cannot have arrived, so it is worth repeating.
+func TestInterruptedUploadIsRepeatable(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }))
+	defer server.Close()
+	path := filepath.Join(t.TempDir(), "large.zip")
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const size = 64 << 20 // more than the connection buffers
+	if err := errors.Join(file.Truncate(size), file.Close()); err != nil {
+		t.Fatal(err)
+	}
+	bot := &TelegramBot{token: e2eBotToken, apiBase: server.URL, client: server.Client(), maxFileBytes: 2 * size}
+	var receipt documentReceipt
+	err = bot.sendDocumentWithReceipt(context.Background(), e2eChatID, path, "", 0, nil, "", &receipt)
+	if err == nil || !receipt.attempted || receipt.unanswered(err) || !isRetryableUploadError(err) {
+		t.Fatalf("receipt = %+v, error = %v; want an error worth a retry", receipt, err)
+	}
+}
+
+func TestWhichUploadsAreUnanswered(t *testing.T) {
+	cutOff := &telegramAPIError{StatusCode: http.StatusOK, cause: io.ErrUnexpectedEOF}
+	for _, scenario := range []struct {
+		name    string
+		err     error
+		written bool
+		want    bool
+	}{
+		{"timeout", context.DeadlineExceeded, true, true},
+		{"timeout during the upload", context.DeadlineExceeded, false, false},
+		{"answer cut off", cutOff, true, true},
+		{"rejected", &telegramAPIError{StatusCode: http.StatusBadRequest, Decoded: true}, true, false},
+		{"rate limited", &telegramAPIError{StatusCode: http.StatusTooManyRequests, Decoded: true}, true, false},
+		{"bad gateway", &telegramAPIError{StatusCode: http.StatusBadGateway}, true, false},
+		{"stalled", fmt.Errorf("document %w", errUploadStalled), true, false},
+		{"delivered", nil, true, false},
+	} {
+		receipt := documentReceipt{written: scenario.written}
+		if got := receipt.unanswered(scenario.err); got != scenario.want {
+			t.Errorf("%s: unanswered = %t, want %t", scenario.name, got, scenario.want)
+		}
+	}
+	if isRetryableUploadError(fmt.Errorf("%w: %v", errUploadUnconfirmed, context.DeadlineExceeded)) {
+		t.Error("an unconfirmed upload would be repeated")
+	}
+}

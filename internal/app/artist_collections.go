@@ -451,12 +451,12 @@ func (b *TelegramBot) downloadArtistLPAlbumsCollectionWithContext(ctx context.Co
 			if isContextCancellationError(albumErr) {
 				return result, albumErr
 			}
-			result.Failed++
+			result.addFailure(firstNonEmpty(strings.TrimSpace(album.Name), albumID), albumErr)
 			sanitized := sanitizeTelegramError(albumErr, b.token)
 			fmt.Printf("artist LP album failed artist=%s album=%s transfer=%s: %s\n", artistID, albumID, transferMode, sanitized)
 			appendRuntimeErrorLogf("artist LP album failed artist=%s album=%s transfer=%s: %s", artistID, albumID, transferMode, sanitized)
 			if status != nil {
-				status.UpdateSync(fmt.Sprintf("%s failed: %v", albumProgressLabel, albumErr), int64(idx+1), int64(len(albums)))
+				status.UpdateSync(fmt.Sprintf("%s failed: %s", albumProgressLabel, sanitized), int64(idx+1), int64(len(albums)))
 			}
 			continue
 		}
@@ -518,12 +518,12 @@ func (b *TelegramBot) downloadCuratorAlbumsCollectionWithContext(ctx context.Con
 			if isContextCancellationError(albumErr) {
 				return result, albumErr
 			}
-			result.Failed++
+			result.addFailure(firstNonEmpty(strings.TrimSpace(album.Name), albumID), albumErr)
 			sanitized := sanitizeTelegramError(albumErr, b.token)
 			fmt.Printf("curator album failed curator=%s album=%s transfer=%s: %s\n", curatorID, albumID, transferMode, sanitized)
 			appendRuntimeErrorLogf("curator album failed curator=%s album=%s transfer=%s: %s", curatorID, albumID, transferMode, sanitized)
 			if status != nil {
-				status.UpdateSync(fmt.Sprintf("%s failed: %v", albumProgressLabel, albumErr), int64(idx+1), int64(len(albums)))
+				status.UpdateSync(fmt.Sprintf("%s failed: %s", albumProgressLabel, sanitized), int64(idx+1), int64(len(albums)))
 			}
 			continue
 		}

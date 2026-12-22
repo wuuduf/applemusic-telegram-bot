@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/http/httptrace"
 	"net/textproto"
 	"os"
 	"os/exec"
@@ -711,8 +712,19 @@ func (b *TelegramBot) sendDocumentFileWithContext(ctx context.Context, chatID in
 
 type documentReceipt struct {
 	attempted bool
+	written   bool // the complete file went out
 	messageID int
 	document  Document
+}
+
+// unanswered reports that Telegram may have the file although the upload ended
+// with err: the file went out completely, but no answer tells what became of it.
+func (r *documentReceipt) unanswered(err error) bool {
+	if err == nil || !r.written || errors.Is(err, errUploadStalled) {
+		return false
+	}
+	apiErr, answered := asTelegramAPIError(err)
+	return !answered || apiErr.StatusCode == http.StatusGatewayTimeout || apiErr.StatusCode == http.StatusOK && !apiErr.Decoded
 }
 
 func (b *TelegramBot) sendDocumentWithReceipt(ctx context.Context, chatID int64, filePath string, displayName string, replyToID int, status *DownloadStatus, cacheKey string, receipt *documentReceipt) error {
@@ -777,8 +789,13 @@ func (b *TelegramBot) sendDocumentWithReceipt(ctx context.Context, chatID int64,
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	var written atomic.Bool
 	if receipt != nil {
 		receipt.attempted = true
+		defer func() { receipt.written = written.Load() }()
+		req = req.WithContext(httptrace.WithClientTrace(reqCtx, &httptrace.ClientTrace{
+			WroteRequest: func(info httptrace.WroteRequestInfo) { written.Store(info.Err == nil) },
+		}))
 	}
 	resp, err := b.client.Do(req)
 	if err != nil {

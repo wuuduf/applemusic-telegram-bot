@@ -15,9 +15,10 @@ import (
 
 // isRetryableUploadError reports whether an upload is worth repeating. A
 // Bot API failure is judged by its structured fields; anything else (network
-// and pipe errors) by the well-known transient phrases in its text.
+// and pipe errors) by the well-known transient phrases in its text. A file that
+// may have arrived already is not sent again.
 func isRetryableUploadError(err error) bool {
-	if err == nil {
+	if err == nil || errors.Is(err, errUploadUnconfirmed) {
 		return false
 	}
 	if apiErr, ok := asTelegramAPIError(err); ok {

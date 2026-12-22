@@ -355,7 +355,7 @@ func downloadTrackMediaStage(ctx *trackDownloadContext) bool {
 		if _, err := runv3.RunWithContext(ctx.session.downloadContext(), ctx.track.ID, ctx.partialPath, ctx.token, ctx.mediaUserToken, false, "", ctx.session.ActiveProgress); err != nil {
 			fmt.Println("Failed to dl aac-lc:", err)
 			if errors.Is(err, runv3.ErrUnavailable) {
-				ctx.session.countUnavailable(ctx.track, true)
+				ctx.session.countUnavailable(ctx.track, errors.Is(err, runv3.ErrNotOffered))
 				return false
 			}
 			ctx.session.Counter.Error++

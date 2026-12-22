@@ -406,7 +406,7 @@ func (b *TelegramBot) runCollectionOneByOneSequentialWithContext(ctx context.Con
 	}
 
 	downloadedAny := false
-	sentExtraPaths := make(map[string]struct{})
+	sentExtraFiles := make(map[string]struct{})
 	totalTracks := len(tracks)
 	delivery.Missing = totalTracks
 	markTrackSent := func() {
@@ -421,19 +421,17 @@ func (b *TelegramBot) runCollectionOneByOneSequentialWithContext(ctx context.Con
 		}
 		defer b.cleanupTracker.pinPaths(paths)()
 		for _, path := range paths {
-			if _, sent := sentExtraPaths[path]; sent {
+			id := session.artworkID(path)
+			if _, sent := sentExtraFiles[id]; sent {
 				continue
 			}
 			if err := b.sendDownloadedPathWithRetry(session, chatID, path, replyToID, status, settings); err != nil {
 				logErrorf("send file error (%s): %v", path, err)
 				continue
 			}
-			sentExtraPaths[path] = struct{}{}
+			sentExtraFiles[id] = struct{}{}
 			if path == findCoverFile(filepath.Dir(path)) {
 				continue // embedded into the other songs of the album
-			}
-			if path == preferredAnimatedArtworkPath(filepath.Dir(path)) {
-				session.markAnimatedArtworkSent(filepath.Dir(path))
 			}
 			b.removeWorkspaceFiles(session, path)
 		}
@@ -837,6 +835,11 @@ func (b *TelegramBot) runDownloadWithContextResult(ctx context.Context, chatID i
 			}
 			sanitized := sanitizeTelegramError(err, b.token)
 			logErrorf("send ZIP error (%s:%s): %s", mediaType, mediaID, sanitized)
+			if errors.Is(err, errUploadUnconfirmed) {
+				taskResult = fmt.Sprintf("zip-unconfirmed: %s", sanitized)
+				status.UpdateSync(zipUnconfirmedText, 0, 0)
+				return false
+			}
 			if zipSendFailureNeedsFallback(err) {
 				b.rememberOversizedZip(ctx, mediaType, mediaID, storefront, settings, zipPath)
 				logWarnf("telegram zip fallback chat=%d media=%s:%s reason=%s", chatID, mediaType, mediaID, sanitized)

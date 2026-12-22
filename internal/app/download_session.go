@@ -97,10 +97,11 @@ type DownloadSession struct {
 	workspace        string
 	releaseWorkspace func()
 
-	// Album folders whose artwork needs no second download: the cover file
-	// by folder, and the folders whose animated artwork has been sent.
-	coverPaths      map[string]string
-	animatedArtwork map[string]bool
+	// Artwork that needs no second download. Albums with the same name share
+	// a folder and its file names, so the folder alone does not identify it.
+	coverPaths      map[string]string // cover file by folder
+	artworkSources  map[string]string // URL that an artwork file came from
+	animatedArtwork map[string]bool   // by animatedArtworkKey
 
 	downloadedMetaMu sync.Mutex
 
@@ -325,13 +326,37 @@ func (s *DownloadSession) clearDownloadState() {
 	s.downloadedMetaMu.Unlock()
 }
 
-// markAnimatedArtworkSent keeps the animated artwork of an album folder from
-// being downloaded again for the next song.
-func (s *DownloadSession) markAnimatedArtworkSent(folder string) {
+// setArtworkSource notes which URL the artwork file at path came from.
+func (s *DownloadSession) setArtworkSource(path string, source string) {
+	if s.artworkSources == nil {
+		s.artworkSources = make(map[string]string)
+	}
+	s.artworkSources[path] = source
+}
+
+// shouldReuseArtwork is shouldReuseExistingFiles for an artwork file, which
+// this session may have written for another album with the same name.
+func (s *DownloadSession) shouldReuseArtwork(path string, source string) bool {
+	known, written := s.artworkSources[path]
+	return s.shouldReuseExistingFiles() && (!written || known == source)
+}
+
+// artworkID tells the artwork files of different albums at one path apart.
+func (s *DownloadSession) artworkID(path string) string {
+	return path + "\n" + s.artworkSources[path]
+}
+
+func animatedArtworkKey(folder string, squareSource string, tallSource string) string {
+	return folder + "\n" + squareSource + "\n" + tallSource
+}
+
+// markAnimatedArtworkLoaded keeps the animated artwork of an album from being
+// downloaded again for its next song.
+func (s *DownloadSession) markAnimatedArtworkLoaded(key string) {
 	if s.animatedArtwork == nil {
 		s.animatedArtwork = make(map[string]bool)
 	}
-	s.animatedArtwork[folder] = true
+	s.animatedArtwork[key] = true
 }
 
 func (s *DownloadSession) shouldDownloadStaticCover() bool {

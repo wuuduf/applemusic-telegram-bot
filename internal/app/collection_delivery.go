@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -98,16 +99,27 @@ func (b *TelegramBot) notifyIncompleteCollection(chatID int64, replyToID int, de
 	_ = b.sendMessageWithReply(chatID, text, nil, replyToID)
 }
 
-const zipUploadAttempts = 3
+const (
+	zipUploadAttempts  = 3
+	zipUnconfirmedText = "Telegram did not confirm the ZIP. Check the chat first and send the link again only if it is missing."
+)
 
 // sendBundleZip uploads a ZIP and stores its file_id for later requests,
 // unless it lacks tracks that a new download may still get. The files are
 // deleted after the task, so a failed upload is repeated here: later it would
-// take a complete download.
+// take a complete download. A ZIP that may have arrived is not sent again; the
+// error is errUploadUnconfirmed then.
 func (b *TelegramBot) sendBundleZip(ctx context.Context, chatID int64, replyToID int, status *DownloadStatus, zipPath string, displayName string, cacheKey string, delivery collectionDelivery) error {
 	var receipt documentReceipt
 	err := b.sendWithRetry(ctx, status, "ZIP upload", zipUploadAttempts, func() error {
-		return b.sendDocumentWithReceipt(ctx, chatID, zipPath, displayName, replyToID, status, "", &receipt)
+		receipt = documentReceipt{}
+		err := b.sendDocumentWithReceipt(ctx, chatID, zipPath, displayName, replyToID, status, "", &receipt)
+		if ctx.Err() == nil && receipt.unanswered(err) {
+			// Without %w for err: a timeout of this upload does not end the
+			// task, as the end of ctx does.
+			return fmt.Errorf("%w: %v", errUploadUnconfirmed, err)
+		}
+		return err
 	})
 	if err != nil {
 		return err
@@ -128,6 +140,15 @@ type albumCollectionDownloadResult struct {
 	Failed     int
 	SentAny    bool
 	Incomplete []string // albums sent with tracks missing, e.g. "Name (9/10)"
+	// Unconfirmed are the failed albums that may have arrived nevertheless.
+	Unconfirmed []string
+}
+
+func (r *albumCollectionDownloadResult) addFailure(name string, err error) {
+	r.Failed++
+	if errors.Is(err, errUploadUnconfirmed) {
+		r.Unconfirmed = append(r.Unconfirmed, name)
+	}
 }
 
 func (r *albumCollectionDownloadResult) addAlbum(name string, delivery collectionDelivery) {
@@ -155,12 +176,18 @@ func (r albumCollectionDownloadResult) summary(title string) string {
 		return ""
 	}
 	text := fmt.Sprintf("%s finished: success=%d/%d, failed=%d.", title, r.Succeeded, r.Total, r.Failed)
-	if len(r.Incomplete) > 0 {
-		listed := r.Incomplete[:min(len(r.Incomplete), maxIncompleteAlbumsListed)]
-		text += fmt.Sprintf("\nAlbums with missing tracks (%d):\n%s", len(r.Incomplete), strings.Join(listed, "\n"))
-		if more := len(r.Incomplete) - len(listed); more > 0 {
-			text += fmt.Sprintf("\n... and %d more", more)
-		}
+	return text + albumList("Albums with missing tracks", r.Incomplete) +
+		albumList("Not confirmed by Telegram, check the chat before you send the link again", r.Unconfirmed)
+}
+
+func albumList(title string, albums []string) string {
+	if len(albums) == 0 {
+		return ""
+	}
+	listed := albums[:min(len(albums), maxIncompleteAlbumsListed)]
+	text := fmt.Sprintf("\n%s (%d):\n%s", title, len(albums), strings.Join(listed, "\n"))
+	if more := len(albums) - len(listed); more > 0 {
+		text += fmt.Sprintf("\n... and %d more", more)
 	}
 	return text
 }

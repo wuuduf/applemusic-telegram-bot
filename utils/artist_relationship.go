@@ -70,7 +70,9 @@ func sortSearchItemsByReleaseDateDesc(items []SearchResultItem) {
 	})
 }
 
-func paginateSearchItems(items []SearchResultItem, limit int, pageOffset int) ([]SearchResultItem, bool) {
+// PaginateSearchItems returns the page of up to limit items that starts at
+// pageOffset, and whether more follow. Without a limit it returns all items.
+func PaginateSearchItems(items []SearchResultItem, limit int, pageOffset int) ([]SearchResultItem, bool) {
 	if pageOffset < 0 {
 		pageOffset = 0
 	}
@@ -99,7 +101,7 @@ func fetchArtistRelationship(storefront, artistID, token, relationship, itemType
 		items = dedupeSearchItemsByID(items)
 	}
 	sortSearchItemsByReleaseDateDesc(items)
-	paged, hasNext := paginateSearchItems(items, limit, pageOffset)
+	paged, hasNext := PaginateSearchItems(items, limit, pageOffset)
 	return paged, hasNext, nil
 }
 
@@ -122,6 +124,6 @@ func FetchArtistLPAlbums(storefront, artistID, token string, limit int, pageOffs
 		return nil, false, err
 	}
 	items := dedupeSearchItemsByID(buildArtistSearchItems(related, "Album"))
-	paged, hasNext := paginateSearchItems(items, limit, pageOffset)
+	paged, hasNext := PaginateSearchItems(items, limit, pageOffset)
 	return paged, hasNext, nil
 }

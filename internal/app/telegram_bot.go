@@ -122,6 +122,7 @@ func newTelegramBot(token, appleToken string, appleTokenAuto bool) *TelegramBot 
 		autoDeleteMessages:      make(map[string]*time.Timer),
 		autoDeleteSticky:        make(map[string]bool),
 		autoDeleteDeadline:      make(map[string]time.Time),
+		artistItems:             newArtistItemsCache(),
 		songCommentCache:        make(map[string]songCommentCacheEntry),
 		sendLimiter:             newTelegramSendLimiter(telegramSendGlobalInterval(), telegramSendChatInterval()),
 		userLimiter:             newUserRateLimiter(telegramRateLimitEnabled(), Config.TelegramRateLimitPerUserIntervalSec, Config.TelegramRateLimitPerUserBurst, Config.TelegramRateLimitPerUserDailyQuota),

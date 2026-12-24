@@ -149,6 +149,8 @@ func (app *miniApp) create(request *http.Request, owner int64) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	// If the selection is outdated, reopening the album must show this version.
+	app.albums.put(app.albumKey(source.Storefront, source.ID), album)
 	if album.Revision != source.Revision {
 		return nil, miniError{409, "专辑内容有变化，请重新打开专辑后选曲。", 0}
 	}

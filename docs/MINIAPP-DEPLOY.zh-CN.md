@@ -73,9 +73,12 @@ docker compose -f docker-compose.yml -f docker-compose.miniapp.yml logs -f bot-2
 
 ```caddyfile
 music.example.org {
+    encode zstd gzip
     reverse_proxy 127.0.0.1:8090
 }
 ```
+
+`encode` 用于压缩 API 返回的 JSON。页面文件由 Bot 自行压缩并设置缓存时间，代理无需另外配置。
 
 确保使用有效证书，域名与配置完全一致，代理转发 `Authorization`、`Origin` 和 `Idempotency-Key`。代理只需转发 Mini App 的页面和 API，勿暴露指标服务、Wrapper 或 Telegram Bot API。不要缓存用户响应、记录请求体或认证头。对公网入口设置合理的请求频率限制。
 

@@ -21,6 +21,7 @@ const (
 	defaultBackgroundTaskLimit                = 4
 	artistSongsProgressNotifyStep             = 50
 	pendingTTL                                = 10 * time.Minute
+	artistItemsLimit                          = 32
 	defaultTelegramFormat                     = "alac"
 	defaultTelegramAACType                    = "aac-lc"
 	defaultTelegramMVAudioType                = "atmos"
@@ -310,6 +311,10 @@ type TelegramBot struct {
 	autoDeleteMessages map[string]*time.Timer
 	autoDeleteSticky   map[string]bool
 	autoDeleteDeadline map[string]time.Time
+
+	// artistItems holds complete, sorted lists for artistPage. It is not part
+	// of PendingSelection, which is saved with the runtime state.
+	artistItems *expiringCache[[]apputils.SearchResultItem]
 
 	songCommentMu    sync.Mutex
 	songCommentCache map[string]songCommentCacheEntry

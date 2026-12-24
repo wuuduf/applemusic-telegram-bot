@@ -12,7 +12,16 @@ const escapeText = value => String(value ?? "").replace(/[&<>"']/g, char => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
 })[char])
 const icon = name => `<svg class="icon" aria-hidden="true"><use href="#${name}"/></svg>`
-const cover = card => `<img ${card.cover ? `src="${escapeText(card.cover)}"` : ""} loading="lazy" alt="" width="96" height="96">`
+const artwork = (card, size) => escapeText(card.cover.replace(/\/480x480(?=[^/]*$)/, `/${size}x${size}`))
+// Links to covers, also the saved ones, are for 480 px. "small" is for places
+// that never show more than 64 px. "results" are that small on wide screens,
+// but fill a grid on phones, so there the browser picks the file.
+const cover = (card, layout = "large") => {
+  const source = !card.cover ? "" : layout === "small" ? `src="${artwork(card, 160)}"` :
+    `src="${artwork(card, 480)}"` + (layout === "results" ?
+      ` srcset="${artwork(card, 160)} 160w, ${artwork(card, 480)} 480w" sizes="(max-width: 760px) 50vw, 64px"` : "")
+  return `<img ${source} loading="lazy" alt="" width="96" height="96">`
+}
 const info = (title, subtitle) => `<span class="info"><strong>${escapeText(title)}</strong><small>${escapeText(subtitle)}</small></span>`
 const empty = (message, action, label = "重试") => `<div class="empty">${icon("disc")}<p>${escapeText(message)}</p>
   ${action ? `<button class="secondary" data-action="${action}">${label}</button>` : ""}</div>`
@@ -180,7 +189,7 @@ function renderCards(more) {
   select("#count").textContent = `${cards.length}${more ? "+" : ""} ${artist || kind === "saved" || kind === "album" ? "张" : kind === "song" ? "首" : "位"}`
   results.className = artist ? "album" : kind
   results.innerHTML = (artist ? artistActions() : "") +
-    (cards.map((card, index) => `<button class="result" data-index="${index}">${cover(card)}
+    (cards.map((card, index) => `<button class="result" data-index="${index}">${cover(card, card.kind === "album" ? "results" : "small")}
       ${info(card.name, [card.artist, card.date?.slice(0, 4), card.count && `${card.count} 首`].filter(Boolean).join(" · "))}
       ${icon("chevron")}</button>`).join("") || empty(kind === "saved" ? "点专辑旁的爱心，收藏喜欢的专辑。" : "没有匹配结果，试试其他关键词。")) +
     (more ? `<button class="secondary wide" data-action="more">加载更多</button>` : "")
@@ -343,7 +352,7 @@ function openOptions(submit) {
   const toggle = (name, label) => `<label class="toggle">${label}<input type="checkbox" name="${name}" ${options[name] ? "checked" : ""}></label>`
   modal.innerHTML = `<div class="dialog-head"><h2 id="modal-title">${submit ? "确认任务" : "默认设置"}</h2>
     <button class="round" data-action="close" aria-label="关闭">${icon("close")}</button></div>
-    ${submit ? `<div class="summary">${cover(album)}${info(album.name, `${album.artist} · 已选 ${selected.size} 首`)}</div>` : ""}
+    ${submit ? `<div class="summary">${cover(album, "small")}${info(album.name, `${album.artist} · 已选 ${selected.size} 首`)}</div>` : ""}
     ${choices("format", "音频格式", {aac: "AAC", alac: "ALAC", flac: "FLAC"})}
     ${choices("delivery", "发送方式", {individual: "逐首发送", zip: "ZIP 打包"})}
     ${toggle("embedLyrics", "内嵌歌词")}${toggle("embedCover", "内嵌封面")}
@@ -409,7 +418,7 @@ function taskCard(task) {
   const state = active(task) ? "running" : task.status === "succeeded" ? "complete" : "partial"
   const retry = failed && ["partial", "failed", "needs_confirmation"].includes(task.status)
   return `<article class="panel job ${state}" data-task="${escapeText(task.id)}">
-    <div class="summary">${cover(task.album)}${info(task.album.name, task.album.artist)}<span class="status">${statusText[task.status]}</span></div>
+    <div class="summary">${cover(task.album, "small")}${info(task.album.name, task.album.artist)}<span class="status">${statusText[task.status]}</span></div>
     <p class="job-options">Mini App · ${time} · ${escapeText(settingsText(task.options))}${task.parent ? " · 失败重试" : ""}</p>
     <progress aria-label="已送达" value="${sent}" max="${task.items.length}"></progress>
     <div class="job-actions"><span>已送达 ${sent} / ${task.items.length} 首${failed ? ` · ${failed} 首失败` : ""}</span>
@@ -506,7 +515,7 @@ async function loadSubscriptions(append = false) {
     subscriptions = append ? subscriptions.concat(data.items) : data.items
     section.innerHTML = heading + (subscriptions.length ? `<div class="panel artist">${subscriptions.map((card, index) =>
       `<div class="sub-row"><button class="result" data-action="sub-open" data-sub="${index}">
-        ${cover(card)}${info(card.name, `${card.storefront.toUpperCase()} 区`)}${icon("chevron")}</button>
+        ${cover(card, "small")}${info(card.name, `${card.storefront.toUpperCase()} 区`)}${icon("chevron")}</button>
         <button class="secondary" data-action="unsubscribe" data-sub="${index}" aria-label="取消订阅 ${escapeText(card.name)}">取消订阅</button></div>`).join("")}</div>` :
       empty("还没有订阅艺人。", "find-artist", "去搜索艺人")) +
       (data.more ? `<button class="secondary full" data-action="more-subscriptions">加载更多</button>` : "")

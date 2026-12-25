@@ -472,16 +472,12 @@ func (b *TelegramBot) sendAudioFile(session *DownloadSession, chatID int64, file
 	}
 	sendPath := filePath
 	displayName := filepath.Base(filePath)
-	thumbPath := ""
 	compressedPath := ""
 	compressed := false
 	// compressedRetained: the session keeps the compressed copy so an upload
 	// retry does not run the FLAC compression again.
 	compressedRetained := false
 	cleanup := func() {
-		if thumbPath != "" {
-			_ = os.Remove(thumbPath)
-		}
 		if compressedPath != "" && !compressedRetained {
 			_ = os.Remove(compressedPath)
 		}
@@ -547,11 +543,9 @@ func (b *TelegramBot) sendAudioFile(session *DownloadSession, chatID int64, file
 	if status != nil {
 		status.Update("Uploading audio", 0, sizeBytes)
 	}
-	coverPath := findCoverFile(filepath.Dir(filePath))
-	if coverPath != "" {
-		if path, err := makeTelegramThumb(uploadCtx, coverPath); err == nil {
-			thumbPath = path
-		}
+	var thumb []byte // stays empty when there is no usable cover
+	if coverPath := findCoverFile(filepath.Dir(filePath)); coverPath != "" {
+		thumb, _ = session.coverThumb(uploadCtx, coverPath)
 	}
 
 	pr, pw := io.Pipe()
@@ -609,16 +603,13 @@ func (b *TelegramBot) sendAudioFile(session *DownloadSession, chatID int64, file
 			if _, err := copyWithUploadProgress(part, file, sizeBytes, status, "Uploading audio", touchProgress); err != nil {
 				return err
 			}
-			if thumbPath != "" {
-				thumbFile, err := os.Open(thumbPath)
-				if err == nil {
-					defer thumbFile.Close()
-					thumbPart, err := writer.CreateFormFile("thumbnail", filepath.Base(thumbPath))
-					if err == nil {
-						if _, err := io.Copy(thumbPart, thumbFile); err != nil {
-							return err
-						}
-					}
+			if len(thumb) > 0 {
+				thumbPart, err := writer.CreateFormFile("thumbnail", "thumbnail.jpg")
+				if err != nil {
+					return err
+				}
+				if _, err := thumbPart.Write(thumb); err != nil {
+					return err
 				}
 			}
 			return writer.Close()
@@ -1352,15 +1343,48 @@ func findCoverFile(dir string) string {
 	return ""
 }
 
-func makeTelegramThumb(ctx context.Context, coverPath string) (string, error) {
+// coverThumbKey identifies a cover file. Albums with the same name share a
+// folder, so the file at one path can change during a task.
+type coverThumbKey struct {
+	path     string
+	size     int64
+	modified int64
+}
+
+// coverThumb returns the Telegram thumbnail of a cover file. It is made once
+// for all songs of an album: decoding a cover of 5000x5000 pixels takes about
+// 145 MB of memory.
+func (s *DownloadSession) coverThumb(ctx context.Context, coverPath string) ([]byte, error) {
+	info, err := os.Stat(coverPath)
+	if err != nil {
+		return nil, err
+	}
+	key := coverThumbKey{path: coverPath, size: info.Size(), modified: info.ModTime().UnixNano()}
+	s.coverThumbMu.Lock()
+	defer s.coverThumbMu.Unlock()
+	if thumb, ok := s.coverThumbs[key]; ok {
+		return thumb, nil
+	}
+	thumb, err := makeTelegramThumb(ctx, coverPath)
+	if err != nil {
+		return nil, err
+	}
+	if s.coverThumbs == nil {
+		s.coverThumbs = make(map[coverThumbKey][]byte)
+	}
+	s.coverThumbs[key] = thumb
+	return thumb, nil
+}
+
+func makeTelegramThumb(ctx context.Context, coverPath string) ([]byte, error) {
 	tmp, err := os.CreateTemp("", "amdl-thumb-*.jpg")
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
 	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return "", err
+		return nil, err
 	}
 	args := []string{
 		"-y", "-i", coverPath,
@@ -1371,14 +1395,16 @@ func makeTelegramThumb(ctx context.Context, coverPath string) (string, error) {
 	}
 	outputResult, err := runExternalCommand(ctx, Config.FFmpegPath, args...)
 	if err != nil {
-		_ = os.Remove(tmpPath)
-		return "", fmt.Errorf("ffmpeg thumb failed: %v: %s", err, strings.TrimSpace(outputResult.Combined))
+		return nil, fmt.Errorf("ffmpeg thumb failed: %v: %s", err, strings.TrimSpace(outputResult.Combined))
 	}
-	if info, err := os.Stat(tmpPath); err == nil && info.Size() > 200*1024 {
-		_ = os.Remove(tmpPath)
-		return "", fmt.Errorf("thumb too large")
+	thumb, err := os.ReadFile(tmpPath)
+	if err != nil {
+		return nil, err
 	}
-	return tmpPath, nil
+	if len(thumb) == 0 || len(thumb) > 200*1024 {
+		return nil, fmt.Errorf("unusable thumb size: %d bytes", len(thumb))
+	}
+	return thumb, nil
 }
 
 func (b *TelegramBot) compressFlacToSize(ctx context.Context, srcPath string, maxBytes int64) (string, error) {

@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -80,13 +81,13 @@ func (b *TelegramBot) handleArtistModeSelection(chatID int64, messageID int, rel
 	)
 	switch normalizedRelationship {
 	case "albums":
-		items, hasNext, err = apputils.FetchArtistAlbums(pending.Storefront, pending.ArtistID, b.currentAppleToken(), b.searchLimit, 0, b.searchLanguage())
+		items, hasNext, err = b.artistPage("artist_album", pending.Storefront, pending.ArtistID, 0)
 		kind = "artist_album"
 		if err == nil {
 			text = apputils.FormatArtistAlbums(pending.ArtistName, items)
 		}
 	case "music-videos":
-		items, hasNext, err = apputils.FetchArtistMusicVideos(pending.Storefront, pending.ArtistID, b.currentAppleToken(), b.searchLimit, 0, b.searchLanguage())
+		items, hasNext, err = b.artistPage("artist_mv", pending.Storefront, pending.ArtistID, 0)
 		kind = "artist_mv"
 		if err == nil {
 			text = apputils.FormatArtistMusicVideos(pending.ArtistName, items)
@@ -135,6 +136,31 @@ func (b *TelegramBot) handleSearch(chatID int64, kind string, query string, repl
 		return
 	}
 	b.setPending(chatID, kind, query, Config.Storefront, offset, items, hasNext, replyToID, messageID, "")
+}
+
+func newArtistItemsCache() *expiringCache[[]apputils.SearchResultItem] {
+	return newExpiringCache(pendingTTL, artistItemsLimit, func(items []apputils.SearchResultItem) bool { return len(items) > 0 })
+}
+
+// artistPage returns one page of an artist's albums ("artist_album") or music
+// videos ("artist_mv"), newest first. Sorting needs the complete list, which
+// can take several requests, so the list is kept while the user turns pages.
+func (b *TelegramBot) artistPage(kind, storefront, artistID string, offset int) ([]apputils.SearchResultItem, bool, error) {
+	fetch := apputils.FetchArtistAlbums
+	if kind == "artist_mv" {
+		fetch = apputils.FetchArtistMusicVideos
+	}
+	language := b.searchLanguage()
+	key := strings.Join([]string{kind, storefront, artistID, language}, "|")
+	items, err := b.artistItems.get(b.operationContext(), key, func() ([]apputils.SearchResultItem, error) {
+		all, _, err := fetch(storefront, artistID, b.currentAppleToken(), 0, 0, language)
+		return all, err
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	page, hasNext := apputils.PaginateSearchItems(items, b.searchLimit, offset)
+	return slices.Clone(page), hasNext, nil
 }
 
 func (b *TelegramBot) searchLanguage() string {
@@ -346,7 +372,7 @@ func (b *TelegramBot) handlePage(chatID int64, messageID int, delta int) {
 		if storefront == "" {
 			storefront = Config.Storefront
 		}
-		items, hasNext, err = apputils.FetchArtistAlbums(storefront, pending.Query, b.currentAppleToken(), b.searchLimit, newOffset, b.searchLanguage())
+		items, hasNext, err = b.artistPage(pending.Kind, storefront, pending.Query, newOffset)
 		if err != nil {
 			_ = b.editMessageText(chatID, messageID, fmt.Sprintf("Failed to load artist albums: %v", err), nil)
 			return
@@ -360,7 +386,7 @@ func (b *TelegramBot) handlePage(chatID int64, messageID int, delta int) {
 		if storefront == "" {
 			storefront = Config.Storefront
 		}
-		items, hasNext, err = apputils.FetchArtistMusicVideos(storefront, pending.Query, b.currentAppleToken(), b.searchLimit, newOffset, b.searchLanguage())
+		items, hasNext, err = b.artistPage(pending.Kind, storefront, pending.Query, newOffset)
 		if err != nil {
 			_ = b.editMessageText(chatID, messageID, fmt.Sprintf("Failed to load artist music videos: %v", err), nil)
 			return

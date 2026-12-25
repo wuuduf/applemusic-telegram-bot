@@ -29,6 +29,15 @@ type webAppInfo struct {
 	URL string `json:"url"`
 }
 
+const (
+	miniRequestTimeout = 25 * time.Second
+
+	miniChartTTL   = 10 * time.Minute
+	miniChartLimit = 128
+	miniAlbumTTL   = 2 * time.Minute
+	miniAlbumLimit = 128
+)
+
 type miniApp struct {
 	bot        *TelegramBot
 	db         *sql.DB
@@ -40,6 +49,8 @@ type miniApp struct {
 	releases   func(context.Context, string, string) ([]miniCard, error)
 	notify     func(int64, string, any) error
 	prepare    func(context.Context, miniSource, miniOptions, string, string) (string, error)
+	charts     *expiringCache[miniPage]
+	albums     *expiringCache[miniAlbum]
 	mu         sync.Mutex
 	running    map[string]context.CancelFunc
 }
@@ -47,6 +58,9 @@ type miniApp struct {
 func newMiniApp(bot *TelegramBot, publicURL string) *miniApp {
 	app := &miniApp{bot: bot, db: bot.store.db, publicURL: publicURL,
 		apiLimiter: newUserRateLimiter(true, 1, 24, 0), running: make(map[string]context.CancelFunc)}
+	// An empty chart is more likely a hiccup than the truth.
+	app.charts = newExpiringCache(miniChartTTL, miniChartLimit, func(page miniPage) bool { return len(page.Items) > 0 })
+	app.albums = newExpiringCache[miniAlbum](miniAlbumTTL, miniAlbumLimit, nil)
 	app.album = app.fetchAlbum
 	app.artist = app.fetchArtist
 	app.releases = app.fetchReleases
@@ -138,10 +152,8 @@ type miniEndpoint func(*http.Request, int64) (any, error)
 
 func (app *miniApp) handler() http.Handler {
 	mux := http.NewServeMux()
-	for route, asset := range map[string]string{"GET /{$}": "index.html", "GET /style.css": "style.css", "GET /app.js": "app.js"} {
-		mux.HandleFunc(route, func(writer http.ResponseWriter, request *http.Request) {
-			http.ServeFileFS(writer, request, miniAssets, "miniapp/"+asset)
-		})
+	for route, asset := range miniStaticAssets() {
+		mux.Handle(route, asset)
 	}
 	for route, endpoint := range map[string]miniEndpoint{
 		"POST /api/v1/session": app.login, "GET /api/v1/me": app.me,
@@ -161,7 +173,7 @@ func (app *miniApp) handler() http.Handler {
 	} {
 		mux.HandleFunc(route, func(writer http.ResponseWriter, request *http.Request) {
 			writer.Header().Set("Content-Type", "application/json; charset=utf-8")
-			ctx, cancel := context.WithTimeout(request.Context(), 25*time.Second)
+			ctx, cancel := context.WithTimeout(request.Context(), miniRequestTimeout)
 			defer cancel()
 			request.Body = http.MaxBytesReader(writer, request.Body, 32<<10)
 			var owner int64

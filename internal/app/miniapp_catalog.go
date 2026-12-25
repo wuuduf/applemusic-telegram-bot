@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"math"
 	"net/http"
 	"net/url"
@@ -31,6 +32,11 @@ type miniCard struct {
 	Cover      string `json:"cover"`
 	Date       string `json:"date,omitempty"`
 	Count      int    `json:"count,omitempty"`
+}
+
+type miniPage struct {
+	Items []miniCard `json:"items"`
+	More  bool       `json:"more"`
 }
 
 type miniTrack struct {
@@ -143,10 +149,7 @@ func (app *miniApp) search(request *http.Request, _ int64) (any, error) {
 			return nil, miniCatalogError
 		}
 	} else if term == "" && (kind == "album" || kind == "song") {
-		result, err = ampapi.ChartsPage(request.Context(), store, kind+"s", app.bot.searchLanguage(), app.bot.currentAppleToken(), miniPageSize, offset)
-		if err != nil {
-			return nil, miniCatalogError
-		}
+		return app.chart(request.Context(), store, kind, offset)
 	} else {
 		if term == "" || utf8.RuneCountInString(term) > 120 || (kind != "album" && kind != "song" && kind != "artist") {
 			return nil, miniInvalid
@@ -157,6 +160,32 @@ func (app *miniApp) search(request *http.Request, _ int64) (any, error) {
 		}
 		result = response.Results
 	}
+	return newMiniPage(store, result, offset), nil
+}
+
+// sharedRequest is the context of an Apple Music request whose result goes to
+// several users: it does not end when the user who caused it closes the page.
+func (app *miniApp) sharedRequest() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(app.bot.shutdownContext(), miniRequestTimeout)
+}
+
+// chart returns a page of the charts, which are the same for every user and
+// the first thing the Mini App shows.
+func (app *miniApp) chart(ctx context.Context, store, kind string, offset int) (any, error) {
+	language := app.bot.searchLanguage()
+	page, err := app.charts.get(ctx, fmt.Sprintf("%s|%s|%d|%s", store, kind, offset, language), func() (miniPage, error) {
+		ctx, cancel := app.sharedRequest()
+		defer cancel()
+		result, err := ampapi.ChartsPage(ctx, store, kind+"s", language, app.bot.currentAppleToken(), miniPageSize, offset)
+		return newMiniPage(store, result, offset), err
+	})
+	if err != nil {
+		return nil, miniCatalogError
+	}
+	return page, nil
+}
+
+func newMiniPage(store string, result ampapi.SearchResults, offset int) miniPage {
 	items := []miniCard{}
 	var more bool
 	if albums := result.Albums; albums != nil {
@@ -179,7 +208,7 @@ func (app *miniApp) search(request *http.Request, _ int64) (any, error) {
 			items = append(items, miniCard{Kind: "artist", ID: data.ID, Storefront: store, Name: attr.Name, Artist: strings.Join(attr.GenreNames, " · "), Cover: miniArtwork(attr.Artwork.URL)})
 		}
 	}
-	return map[string]any{"items": items, "more": more && len(items) > 0 && offset+len(items) <= 1000}, nil
+	return miniPage{Items: items, More: more && len(items) > 0 && offset+len(items) <= 1000}
 }
 
 func (app *miniApp) resolve(request *http.Request, _ int64) (any, error) {
@@ -214,6 +243,24 @@ func (app *miniApp) fetchAlbum(ctx context.Context, store, id string) (miniAlbum
 	return album, err
 }
 
+func (app *miniApp) albumKey(store, id string) string {
+	return store + "|" + id + "|" + app.bot.searchLanguage()
+}
+
+// cachedAlbum is for showing an album, which may be a little old. Submitting a
+// task checks the current one instead.
+func (app *miniApp) cachedAlbum(ctx context.Context, store, id string) (miniAlbum, error) {
+	album, err := app.albums.get(ctx, app.albumKey(store, id), func() (miniAlbum, error) {
+		ctx, cancel := app.sharedRequest()
+		defer cancel()
+		return app.album(ctx, store, id)
+	})
+	if err != nil {
+		return miniAlbum{}, miniCatalogError
+	}
+	return album, nil
+}
+
 func (app *miniApp) detail(request *http.Request, owner int64) (any, error) {
 	return app.albumForUser(request.Context(), owner, request.URL.Query().Get("storefront"), request.PathValue("id"), "")
 }
@@ -222,7 +269,7 @@ func (app *miniApp) albumForUser(ctx context.Context, owner int64, store, id, se
 	if !miniStore.MatchString(store) || !miniID.MatchString(id) {
 		return nil, miniInvalid
 	}
-	album, err := app.album(ctx, store, id)
+	album, err := app.cachedAlbum(ctx, store, id)
 	if err != nil {
 		return nil, err
 	}
@@ -289,7 +336,7 @@ func (app *miniApp) favorite(request *http.Request, owner int64) (any, error) {
 		_, err := app.db.Exec("DELETE FROM mini_favorites WHERE owner=? AND storefront=? AND album=?", owner, store, id)
 		return map[string]bool{"saved": false}, err
 	}
-	album, err := app.album(request.Context(), store, id)
+	album, err := app.cachedAlbum(request.Context(), store, id)
 	if err != nil {
 		return nil, err
 	}

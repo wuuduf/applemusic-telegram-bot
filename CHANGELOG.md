@@ -90,6 +90,11 @@ All notable changes to this project will be documented in this file.
 - The runtime Docker image no longer ships `curl` and `unzip`; the Bento4 `mp4decrypt` download now happens in a separate build stage.
 
 ### Performance
+- The Mini App page is compressed (64 KB → 19 KB) and kept by the browser. The files have the hash of their content in the address, so a new version is loaded at once.
+- The Mini App charts are requested from Apple Music once per region every 10 minutes instead of on every start. Opening and saving an album within 2 minutes takes one request; submitting a task still checks the current album.
+- Turning pages in the album and music video lists of an artist no longer loads the complete list again each time (for 10 minutes).
+- The Telegram thumbnail of a cover is made once per album instead of once per song. That took about 0.4 s of CPU time and 145 MB of memory for a cover of 5000x5000 pixels.
+- Small covers in the Mini App are loaded in 160 instead of 480 pixels, which is about 85% less data.
 - Cache saves snapshot under the lock and marshal/write outside it, so lookups no longer stall during disk I/O; cache and state files are written compactly, and stale snapshots can no longer overwrite newer ones. The state file now uses the same fsync'd, symlink-safe atomic writer as the cache.
 - Telegram updates are now handled concurrently across chats (updates from the same chat stay in order), so a slow search or Apple Music API call in one chat no longer stalls every other user. Configurable via `telegram-update-concurrency` (default 8, `1` restores fully serial handling).
 - ZIP transfers store already-compressed media (m4a/flac/mp4/jpg/…) instead of deflating it, cutting CPU time for album/playlist ZIPs at virtually no size cost.

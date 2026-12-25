@@ -103,6 +103,9 @@ type DownloadSession struct {
 	artworkSources  map[string]string // URL that an artwork file came from
 	animatedArtwork map[string]bool   // by animatedArtworkKey
 
+	coverThumbMu sync.Mutex
+	coverThumbs  map[coverThumbKey][]byte // at most 200 KB each, usually about 20 KB
+
 	downloadedMetaMu sync.Mutex
 
 	// compressedUploads maps a source file to its size-reduced copy while

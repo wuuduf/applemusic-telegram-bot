@@ -47,7 +47,6 @@ type miniAlbum struct {
 	miniCard
 	Tracks   []miniTrack `json:"tracks"`
 	Revision string      `json:"revision"`
-	CanSend  bool        `json:"canSend"`
 	Saved    bool        `json:"saved"`
 	Selected string      `json:"selected,omitempty"`
 }
@@ -81,7 +80,7 @@ func (app *miniApp) me(_ *http.Request, owner int64) (any, error) {
 	}
 	status := app.bot.userLimiter.Status(owner)
 	admin := app.bot.isAdminUser(owner)
-	return map[string]any{"storefront": store, "preferences": options, "delivery": len(app.allowed) > 0,
+	return map[string]any{"storefront": store, "preferences": options,
 		"admin": admin, "botHistoryEnabled": app.botHistoryEnabled(),
 		"limited": status.Enabled && !admin, "available": status.Available,
 		"nextIn": math.Ceil(status.NextIn.Seconds()), "dailyResetIn": math.Ceil(status.DailyResetIn.Seconds()),
@@ -227,7 +226,6 @@ func (app *miniApp) albumForUser(ctx context.Context, owner int64, store, id, se
 	if err != nil {
 		return nil, err
 	}
-	album.CanSend = app.allowed[store+":"+id]
 	album.Selected = selected
 	err = app.db.QueryRow("SELECT EXISTS(SELECT 1 FROM mini_favorites WHERE owner=? AND storefront=? AND album=?)", owner, store, id).Scan(&album.Saved)
 	return album, err

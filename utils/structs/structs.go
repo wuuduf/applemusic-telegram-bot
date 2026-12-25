@@ -111,11 +111,10 @@ type ConfigSet struct {
 
 	// Persistence backend for cache/state/history: "sqlite" (default) or
 	// "json" (legacy per-file JSON). TelegramDBFile overrides the database path.
-	TelegramStorageBackend string   `yaml:"telegram-storage-backend"`
-	TelegramMiniAppURL     string   `yaml:"telegram-miniapp-url"`
-	TelegramMiniAppListen  string   `yaml:"telegram-miniapp-listen"`
-	TelegramMiniAppAlbums  []string `yaml:"telegram-miniapp-allowed-albums"`
-	TelegramDBFile         string   `yaml:"telegram-db-file"`
+	TelegramStorageBackend string `yaml:"telegram-storage-backend"`
+	TelegramMiniAppURL     string `yaml:"telegram-miniapp-url"`
+	TelegramMiniAppListen  string `yaml:"telegram-miniapp-listen"`
+	TelegramDBFile         string `yaml:"telegram-db-file"`
 
 	TelegramGuessEnabled                 *bool           `yaml:"telegram-guess-enabled"`
 	TelegramGuessPrivateWhitelistEnabled *bool           `yaml:"telegram-guess-private-whitelist-enabled"`

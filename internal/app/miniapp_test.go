@@ -38,7 +38,6 @@ func testMiniApp(test *testing.T, capacity int) *miniApp {
 		test.Fatal(err)
 	}
 	app := newMiniApp(bot, "https://mini.example.org")
-	app.allowed = map[string]bool{"us:123": true}
 	app.album = func(_ context.Context, store, id string) (miniAlbum, error) {
 		return miniAlbum{miniCard: miniCard{Kind: "album", ID: id, Storefront: store, Name: "专辑"},
 			Revision: "v1", Tracks: []miniTrack{
@@ -162,7 +161,7 @@ func TestMiniLibrary(t *testing.T) {
 	for token, count := range map[string]int{user: 1, other: 0} {
 		list := miniResponse[struct{ Items []miniCard }](t, miniRequest(handler, token, "GET", "favorites", "", nil), 200)
 		album := miniResponse[miniAlbum](t, miniRequest(handler, token, "GET", "albums/123?storefront=us", "", nil), 200)
-		if len(list.Items) != count || album.Saved != (count > 0) || !album.CanSend {
+		if len(list.Items) != count || album.Saved != (count > 0) {
 			t.Fatalf("inconsistent favorites: %+v %+v", list, album)
 		}
 	}
@@ -196,8 +195,6 @@ func TestMiniSubmission(t *testing.T) {
 	changed := selection
 	changed.Source.Revision = "old"
 	miniResponse[any](t, create("key", changed), 409)
-	changed.Source.Storefront = "jp"
-	miniResponse[any](t, create("key", changed), 403)
 	responses := make([]*httptest.ResponseRecorder, 6)
 	var group sync.WaitGroup
 	for index := range responses {
@@ -484,5 +481,24 @@ func TestMiniInterrupt(t *testing.T) {
 	result, err = app.readTask(7, task.ID)
 	if err != nil || result.Status != "needs_confirmation" || result.Items[0].MessageID != 42 || result.Items[1].Status != "needs_confirmation" || len(app.bot.downloadQueue) != 0 {
 		t.Fatalf("invalid interrupted delivery handling: %+v %v", result, err)
+	}
+}
+
+// Everyone who may use the bot may send any album, without a list of them.
+func TestMiniAppSendsAnyAlbum(t *testing.T) {
+	app := testMiniApp(t, 3)
+	handler := app.handler()
+	for index, source := range []miniSource{
+		{Kind: "album", ID: "123", Storefront: "us", Revision: "v1"},
+		{Kind: "album", ID: "987654321", Storefront: "us", Revision: "v1"},
+		{Kind: "album", ID: "123", Storefront: "cn", Revision: "v1"},
+	} {
+		selection := testSelection("101")
+		selection.Source = source
+		user := miniLogin(t, app, int64(7+index)) // one each: quotas still apply
+		task := miniResponse[miniTask](t, miniRequest(handler, user, "POST", "tasks", "key", selection), 200)
+		if task.Status != "queued" || task.Source != source {
+			t.Fatalf("album %+v was not queued: %+v", source, task)
+		}
 	}
 }

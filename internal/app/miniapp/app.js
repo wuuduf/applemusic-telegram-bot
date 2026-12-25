@@ -297,7 +297,7 @@ function duration(milliseconds) {
 }
 
 function renderAlbum() {
-  const {tracks, canSend, saved} = album
+  const {tracks, saved} = album
   const minutes = Math.round(tracks.reduce((sum, track) => sum + track.duration, 0) / 60000)
   const discs = tracks.some(track => track.disc > 1)
   const numbers = new Map()
@@ -315,19 +315,18 @@ function renderAlbum() {
       <h1 tabindex="-1">${escapeText(album.name)}</h1>
       <button class="artist-link" data-action="artist">${escapeText(album.artist)}${icon("chevron")}</button>
       <p>${escapeText(subtitle)}</p><a class="official" target="_blank" rel="noopener noreferrer" href="https://music.apple.com/${escapeText(album.storefront)}/album/${escapeText(album.id)}${album.selected ? `?i=${escapeText(album.selected)}` : ""}">在 Apple Music 打开 ↗</a></div></div>
-    <div class="track-head"><h2>曲目</h2>${canSend ? `<span id="picked" aria-live="polite"></span><button data-action="all"></button>` : `<small>仅供浏览</small>`}</div>
+    <div class="track-head"><h2>曲目</h2><span id="picked" aria-live="polite"></span><button data-action="all"></button></div>
     <div class="tracks${discs ? " multi" : ""}">${tracks.map(track => `<label>
       <span class="order">${trackNumber(track)}</span>
       <span class="song-name">${escapeText(track.name)}${track.artist && track.artist !== album.artist ? `<small>${escapeText(track.artist)}</small>` : ""}</span>
       <span class="duration">${track.available ? duration(track.duration) : "不可用"}</span>
-      ${canSend && track.available ? `<input type="checkbox" value="${escapeText(track.id)}" ${selected.has(track.id) ? "checked" : ""}><span class="box">${icon("check")}</span>` : ""}</label>`).join("")}</div>
-    ${canSend ? `<div class="actions"><button class="settings" data-action="options">${icon("options")}${settingsText(account.preferences)}${icon("chevron")}</button>
-      <button class="primary" data-action="next"></button></div>` : `<p class="restricted">该专辑暂未开放私聊发送。你可以收藏，或前往 Apple Music 收听。</p>`}`
+      ${track.available ? `<input type="checkbox" value="${escapeText(track.id)}" ${selected.has(track.id) ? "checked" : ""}><span class="box">${icon("check")}</span>` : ""}</label>`).join("")}</div>
+    <div class="actions"><button class="settings" data-action="options">${icon("options")}${settingsText(account.preferences)}${icon("chevron")}</button>
+      <button class="primary" data-action="next"></button></div>`
   updateSelection()
 }
 
 function updateSelection() {
-  if (!album.canSend) return
   const total = album.tracks.filter(track => track.available).length
   select("#picked").textContent = `已选 ${selected.size} / ${total}`
   select("[data-action=all]").textContent = total && selected.size === total ? "取消全选" : "全选"
@@ -598,12 +597,12 @@ async function renderProfile() {
       <div class="panel profile-list">
         <button data-action="favorites">${icon("heart")}收藏的专辑<small>查看全部</small>${icon("chevron")}</button>
         <button data-page="subscriptions">${icon("bell")}艺人订阅<small>新发行提醒</small>${icon("chevron")}</button>
-        ${account.delivery ? `<button data-action="options">${icon("options")}默认设置<small>${escapeText(settingsText(account.preferences))}</small>${icon("chevron")}</button>` : ""}
+        <button data-action="options">${icon("options")}默认设置<small>${escapeText(settingsText(account.preferences))}</small>${icon("chevron")}</button>
         <button data-page="jobs">${icon("list")}任务记录<small>查看进度</small>${icon("chevron")}</button>
         ${account.admin ? `<button data-page="dashboard">${icon("bars")}管理看板<small>近 7 天</small>${icon("chevron")}</button>` : ""}
       </div><div class="guide"><div class="section-label"><h2>发送额度</h2><button class="secondary" data-action="profile">刷新</button></div>
       <p>${quotaText()}</p>
-      <p>${account.delivery ? "Bot 与 Mini App 共用额度。仅开放指定专辑的私聊发送。" : "当前额度适用于 Bot。Mini App 目前开放搜索、收藏、订阅和 Apple Music 跳转。"}</p></div>`
+      <p>Bot 与 Mini App 共用额度。</p></div>`
   } catch (error) {
     if (version === pageVersion) profile.innerHTML = empty(error.message, "profile")
   }

@@ -50,15 +50,14 @@ telegram-cache-file: "/app/runtime/telegram-cache.json"
 telegram-db-file: "/app/runtime/telegram.db"
 telegram-miniapp-url: "https://music.example.org"
 telegram-miniapp-listen: "0.0.0.0:8090"
-telegram-miniapp-allowed-albums: []
 telegram-subscription-check-interval-sec: 1800
 ```
 
 - 将 `music.example.org` 换成自己的独立 HTTPS 域名。使用域名根路径，不能带 `/miniapp`、查询参数或片段。`telegram-miniapp-url` 留空时不监听，也不显示入口。
 - 直接在宿主机运行时，设置 `telegram-miniapp-listen: "127.0.0.1:8090"`，沿用本机可达的服务地址和本机存储路径。通过 `go run . --bot` 启动。源码运行不会由 Compose 读取 `.env`，请通过进程环境或 `config.yaml` 配置 Token。
-- 建议先限制 `telegram-allowed-chat-ids` 为测试者的私聊 ID，确认用户白名单和黑名单符合预期。启用后，获准的用户可以浏览目录、收藏专辑、订阅艺人和跳转至 Apple Music。服务器须能访问 Apple Music 目录，客户端须能加载 Telegram SDK 和封面。
+- 建议先限制 `telegram-allowed-chat-ids` 为测试者的私聊 ID，确认用户白名单和黑名单符合预期。启用后，获准的用户可以浏览目录、收藏专辑、订阅艺人、跳转至 Apple Music，以及把任意专辑发送到自己的私聊。服务器须能访问 Apple Music 目录，客户端须能加载 Telegram SDK 和封面。
 - 个人新发行提醒和管理员 `/sub` 共用检查间隔，默认每 30 分钟检查一次。个人提醒只发送 Apple Music 链接。`telegram-history-enabled` 控制是否显示 Bot 历史，`telegram-admin-user-ids` 指定可查看管理看板的用户。
-- 仅在已确认有权处理和发送对应内容时，将专辑按地区和 ID 加入列表，例如 `telegram-miniapp-allowed-albums: ["us:123456789"]`。该键只约束 Mini App 发起的交付，原 Bot 命令沿用原有规则。AAC、歌词等功能仍取决于 Bot 的媒体配置和账号可用性。
+- Mini App 与 Bot 使用同一套访问名单和额度，不单独限制专辑。旧配置里的 `telegram-miniapp-allowed-albums` 不再生效，可以删除。请仅处理和发送有权使用的内容。AAC、歌词等功能仍取决于 Bot 的媒体配置和账号可用性。
 
 ## 4. 启动并配置 HTTPS
 
@@ -84,8 +83,8 @@ music.example.org {
 
 1. 从外网访问 `https://music.example.org/` 应能看到登录提示。未登录访问 `/api/v1/me` 应返回 401。
 2. 在 Telegram **私聊**向 Bot 发送 `/start` 或 `/help`，点击「打开声屿」。这会登记私聊用户，无需额外配置 BotFather 菜单。登录过期时关闭页面，从私聊重新打开。
-3. 测试搜索、收藏、关闭重开后恢复和官方跳转。空授权列表应禁止提交。若没有按钮，检查日志里的 `Mini App disabled`、SQLite、监听端口和访问策略。若目录报错，检查地区、网络和 Apple 目录凭据。
-4. 用获准的测试专辑验证选曲顺序、逐首发送、ZIP、取消和失败重试。收到「待确认」时先核对私聊，避免重复发送。再用另一账号确认看不到前一账号的记录。
+3. 测试搜索、收藏、关闭重开后恢复和官方跳转。若没有按钮，检查日志里的 `Mini App disabled`、SQLite、监听端口和访问策略。若目录报错，检查地区、网络和 Apple 目录凭据。
+4. 用测试专辑验证选曲顺序、逐首发送、ZIP、取消和失败重试。收到「待确认」时先核对私聊，避免重复发送。再用另一账号确认看不到前一账号的记录。
 5. 使用受限的普通账号提交一次任务，对比「我的」与 `/quota` 的滚动 24 小时用量。在该次用量到期前重启 Bot，确认用量继续保留、短时额度随时间恢复。
 6. 开启 Bot 历史，在私聊和群聊分别完成任务。确认「任务」可按来源筛选，本人私聊记录可见，群聊和他人记录不可见。私聊 `/history` 应能看到已结束的 Mini App 任务。
 7. 在艺人页订阅，再到「我的」打开「艺人订阅」。确认重启后订阅仍在，已有发行不会集中补发。待目录出现符合条件的新发行后，核对私聊链接、用量不变和退订效果。
@@ -94,7 +93,7 @@ music.example.org {
 
 ## 6. 关闭与回滚
 
-先等待任务完成或取消。只关闭交付时，清空专辑列表并重启 Bot，个人提醒仍会运行。关闭整个 Mini App 时，清空 `telegram-miniapp-url`，使用 `docker compose up -d --force-recreate bot-2` 恢复基础配置，撤下站点反向代理。个人新发行提醒随之暂停，SQLite 里的订阅、收藏、任务和额度仍会保留。
+先等待任务完成或取消。关闭整个 Mini App 时，清空 `telegram-miniapp-url`，使用 `docker compose up -d --force-recreate bot-2` 恢复基础配置，撤下站点反向代理。个人新发行提醒随之暂停，SQLite 里的订阅、收藏、任务和额度仍会保留。
 
 回滚旧二进制前，先停机并另存新版本运行目录。旧版无法读取版本 4 的库，必须先恢复升级前的完整备份和匹配的旧配置，再启动旧版。恢复备份会丢弃备份之后的更改，重新处理旧队列前请先核对已交付的消息。
 

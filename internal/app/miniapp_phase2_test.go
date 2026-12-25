@@ -84,7 +84,6 @@ func TestMiniUnifiedHistory(t *testing.T) {
 
 func TestMiniArtistReleases(t *testing.T) {
 	app := testMiniApp(t, 1)
-	app.allowed = nil
 	handler := app.handler()
 	first, second := miniLogin(t, app, 7), miniLogin(t, app, 8)
 	today := time.Now().UTC().Format(time.DateOnly)
